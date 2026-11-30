@@ -24,7 +24,7 @@ def main():
     p.add_argument("--zones", required=True, help="e.g. 38-44 or 38,40,42")
     p.add_argument("--lat", nargs=2, type=int, required=True, metavar=("S", "N"))
     p.add_argument("--tiles", required=True, help="tile directory")
-    p.add_argument("--buffer", type=int, default=1)
+    p.add_argument("--buffer", type=float, default=0.25)
     p.add_argument("--workers", type=int, default=8)
     p.add_argument("--warp", metavar="OUT_DIR", help="also write one UTM raster per zone")
     p.add_argument("--res", type=float, default=30)

@@ -140,7 +140,7 @@ def main(
     # Print profiling results
     stats = pstats.Stats(profiler)
     stats.sort_stats(pstats.SortKey.TIME)
-    stats.print_stats(50)
+    stats.print_stats(100)
     profiler.dump_stats(out_path / "deployment.prof")
 
     return results

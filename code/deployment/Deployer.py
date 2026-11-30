@@ -328,18 +328,36 @@ class Deployer:
             out["unvetoed"] = merged
 
         return out
-        
+
+    @staticmethod
+    def _nearest_band(prob, src_tf, band_tf, nrows, w):
+        """
+        """
+        # nearest lookup of a coarser north-up grid onto one band of the base grid
+        xs = band_tf.c + (np.arange(w) + 0.5) * band_tf.a
+        ys = band_tf.f + (np.arange(nrows) + 0.5) * band_tf.e
+        inv = ~src_tf
+        cols = np.floor(inv.a * xs + inv.c).astype(np.intp)
+        rows = np.floor(inv.e * ys + inv.f).astype(np.intp)
+
+        out = np.full((nrows, w), np.nan, dtype=np.float16)
+        rin = (rows >= 0) & (rows < prob.shape[0])
+        cin = (cols >= 0) & (cols < prob.shape[1])
+        if not rin.any() or not cin.any():
+            return out
+
+        r_ok, c_ok = rows[rin], cols[cin]
+        r_lo = r_ok.min()
+        block = prob[r_lo:r_ok.max() + 1]          # only the rows this band needs
+        out[np.ix_(rin, cin)] = block[np.ix_(r_ok - r_lo, c_ok)]
+        return out
 
     def max_prob(self, preds, base_res, transform, crs, shape, path):
-        """
-        Merges predictions from multiple resolutions into a single probability map by taking the maximum probability for each pixel across all resolutions.
-        Pixel space is defined by the lowest resolution in preds (base_res). Coarser resolutions are reprojected to the base grid using nearest-neighbor resampling.
-        """
         h, w = shape
         band = self.cfg.merge_band
         out = np.lib.format.open_memmap(
             path, mode="w+", dtype=np.float16, shape=(h, w))
-        
+
         def do_band(r0):
             r1 = min(r0 + band, h)
             band_shape = (r1 - r0, w)
@@ -349,7 +367,12 @@ class Deployer:
             for res, pred in preds.items():
                 if res == base_res:
                     cur = np.asarray(pred["prob"][r0:r1], dtype=np.float16)
+                elif (pred["crs"] == crs and pred["transform"].b == 0
+                    and pred["transform"].d == 0):
+                    cur = self._nearest_band(
+                        pred["prob"], pred["transform"], band_tf, r1 - r0, w)
                 else:
+                    # different crs or rotated grid: only case that needs the real reproject
                     tmp = np.full(band_shape, np.nan, dtype=np.float32)
                     reproject(
                         source=pred["prob"], destination=tmp,
@@ -361,13 +384,12 @@ class Deployer:
                 best = np.fmax(best, cur)
             out[r0:r1] = best
 
-        workers = max(1, system.get().cpu_count // 2)
+        workers = max(1, min(4, system.get().cpu_count // 2))
         with ThreadPoolExecutor(workers) as ex:
             list(ex.map(do_band, range(0, h, band)))
 
         out.flush()
         return out
-    
 
     
     def veto(self, results):
