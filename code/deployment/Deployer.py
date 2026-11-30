@@ -106,22 +106,22 @@ class Deployer:
         self.model.model.eval()
         self.model.model.to(self.cfg.device)
         preds = {}
-        for res in self.cfg.resolutions:
-            predictor = ResPredictor(
-                res,
-                self.model,
-                self.norm_stats,
-                cfg=self.cfg,
-                run_id=self.run_id)
+        
+        resolutions = list(self.cfg.resolutions)
+        load = lambda r: WindowedDataSource.from_tiff_utm(self.cfg.dem_path, resolution=r)
 
-            prob_map, transform, crs, memmap_path = predictor.predict()
-
-            preds[res] = {
-                "prob": prob_map,
-                "transform": transform,
-                "crs": crs,
-                "memmap_path": memmap_path}
-
+        preds = {}
+        with ThreadPoolExecutor(1) as ex:
+            pending = ex.submit(load, resolutions[0])
+            for i, res in enumerate(resolutions):
+                src = pending.result()
+                if i + 1 < len(resolutions):
+                    pending = ex.submit(load, resolutions[i + 1])
+                predictor = ResPredictor(res, self.model, self.norm_stats,
+                                        cfg=self.cfg, run_id=self.run_id, dem_source=src)
+                prob_map, transform, crs, memmap_path = predictor.predict()
+                preds[res] = {"prob": prob_map, "transform": transform,
+                            "crs": crs, "memmap_path": memmap_path}
 
         return preds   
 
@@ -630,7 +630,7 @@ class ResPredictor():
     Internally calls ModelWrapper.predict() to run the model on each tile, and merges the results into a single probability map.
     """
 
-    def __init__(self, res, model, norm_stats, run_id, cfg=None):
+    def __init__(self, res, model, norm_stats, run_id, cfg=None, dem_source=None):
 
         cfg = cfg or config.get()
         log.info(f"Initializing ResPredictor for resolution {res:g} m")
@@ -639,6 +639,7 @@ class ResPredictor():
         self.norm_stats = norm_stats
 
         self.run_id = run_id
+        self.dem_source = dem_source
         self.device = cfg.device
         self.dem_path = cfg.dem_path
         self.tile_size = cfg.tile_size
@@ -756,7 +757,7 @@ class ResPredictor():
         log.info('creating data source for ResPredictor.predict (includes reprojection of DEM to target resolution)')
         resolution = self.res
         res_value = np.log1p(resolution) / np.log1p(self.norm_stats["max_res"])
-        dem_source = WindowedDataSource.from_tiff_utm(self.dem_path, resolution=resolution)
+        dem_source = self.dem_source or WindowedDataSource.from_tiff_utm(self.dem_path, resolution=resolution)
         progress = None
         log.info(f"Starting inference at {resolution:g} m resolution")
 

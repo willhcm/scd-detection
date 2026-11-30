@@ -1,17 +1,17 @@
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 
-def prefetch(fn, items, depth=1):
-    items = iter(items)
+def prefetch(fn, items, workers=3):
+    it = iter(items)
     q = deque()
-    with ThreadPoolExecutor(1) as ex:
-        for it in items:
-            q.append((it, ex.submit(fn, it)))
-            if len(q) > depth:
+    with ThreadPoolExecutor(workers) as ex:
+        for x in it:
+            q.append((x, ex.submit(fn, x)))
+            if len(q) >= workers:
                 break
         while q:
-            it, f = q.popleft()
-            nxt = next(items, None)
+            x, f = q.popleft()
+            nxt = next(it, None)
             if nxt is not None:
                 q.append((nxt, ex.submit(fn, nxt)))
-            yield it, f.result()
+            yield x, f.result()
