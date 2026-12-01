@@ -142,9 +142,7 @@ class Pretrainer:
                 running += loss.item()
                 epoch_loss += loss.item()
                 num_batches += 1
-                if (i + 1) % self.log_every == 0:
-                    print(f"[{epoch + 1}, {i + 1}] loss: {running / self.log_every:.3f}")
-                    running = 0.0
+                
             train_loss = epoch_loss / max(num_batches, 1)
             self.train_losses.append(train_loss)
 

@@ -319,11 +319,11 @@ class NegativeMiner:
         region=None,
         label_path: Path = None,
         dataset_wrapper=None,
-        target_positive_ratio=0.30,
+        target_positive_ratio=0.25,
         ratio_tolerance=0.05,
         bin_width=2.5,
-        random_seed=None,
-    ):
+        random_seed=None):
+        
         if len(resolution_range) != 2:
             raise ValueError("resolution_range must contain (minimum, maximum).")
         minimum, maximum = map(float, resolution_range)

@@ -4,8 +4,11 @@
 
 # imports
 import os
+import json
 from pathlib import Path
 import sys
+import threading
+import time
 CODE_DIR = Path("../../../code").resolve()
 sys.path.insert(0, str(CODE_DIR))
 import deployment.config as config
@@ -16,6 +19,93 @@ import subprocess
 from dataclasses import replace
 import shutil
 import deployment.system as system
+import torch
+
+
+class _InferenceUsageMonitor:
+    def __init__(self, scratch_dirs, interval=0.05):
+        self.scratch_dirs = [Path(path) for path in scratch_dirs]
+        self.interval = interval
+        self.stop_event = threading.Event()
+        self.thread = None
+        self.started_at = None
+        self.stopped_at = None
+        self.peak_rss_bytes = 0
+        self.peak_memmap_bytes = 0
+        self.error = None
+
+    @staticmethod
+    def _rss_bytes():
+        if sys.platform.startswith("linux"):
+            with open("/proc/self/statm", "r", encoding="utf-8") as statm:
+                resident_pages = int(statm.read().split()[1])
+            return resident_pages * os.sysconf("SC_PAGE_SIZE")
+        if sys.platform == "darwin":
+            result = subprocess.run(
+                ["ps", "-o", "rss=", "-p", str(os.getpid())],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            return int(result.stdout.strip()) * 1024
+        raise RuntimeError(
+            f"Peak process memory monitoring is unsupported on {sys.platform}"
+        )
+
+    def _memmap_bytes(self):
+        total = 0
+        for root in self.scratch_dirs:
+            if not root.exists():
+                continue
+            for path in root.rglob("*.npy"):
+                try:
+                    stat = path.stat()
+                except FileNotFoundError:
+                    continue
+                blocks = getattr(stat, "st_blocks", None)
+                total += blocks * 512 if blocks is not None else stat.st_size
+        return total
+
+    def _sample(self):
+        self.peak_rss_bytes = max(self.peak_rss_bytes, self._rss_bytes())
+        self.peak_memmap_bytes = max(
+            self.peak_memmap_bytes,
+            self._memmap_bytes(),
+        )
+
+    def _run(self):
+        try:
+            while not self.stop_event.is_set():
+                self._sample()
+                self.stop_event.wait(self.interval)
+            self._sample()
+        except Exception as exc:
+            self.error = exc
+
+    def start(self):
+        self.started_at = time.monotonic()
+        self._sample()
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+
+    def stop(self):
+        self.stop_event.set()
+        self.thread.join()
+        self.stopped_at = time.monotonic()
+        if self.error is not None:
+            raise RuntimeError("Inference resource monitoring failed") from self.error
+
+    def metrics(self):
+        return {
+            "duration_seconds": self.stopped_at - self.started_at,
+            "process_rss_peak_bytes": self.peak_rss_bytes,
+            "process_rss_peak_mib": self.peak_rss_bytes / (1024 ** 2),
+            "temporary_memmap_peak_allocated_bytes": self.peak_memmap_bytes,
+            "temporary_memmap_peak_allocated_mib": (
+                self.peak_memmap_bytes / (1024 ** 2)
+            ),
+            "sampling_interval_seconds": self.interval,
+        }
 
 # main class for whole model. calls deployer internally (which itself calls ResPredictor (which itself uses MaskRCNN wrapper class) and PostProcessor classes)
 #
@@ -151,6 +241,8 @@ class SCDModel():
             * ``rejected`` is saved as a GeoTIFF ``rejected.tif``.
             * Run metadata is appended to ``covered_bounds.txt`` as text,
               including the run name, DEM bounds, CRS, and source tile names.
+            * Peak process RSS and temporary memmap disk allocation are saved
+              to ``inference_metrics.json``.
 
             Files are saved under ``self.out_path``. Only outputs included in
             ``requested_returns`` are written, except
@@ -158,20 +250,43 @@ class SCDModel():
         """
 
         print('Running SCD model prediction...')
-
+        scratch_dirs = (
+            self.deployer.cfg.deployer_scratch,
+            self.deployer.cfg.predictor_scratch,
+        )
+        usage_monitor = _InferenceUsageMonitor(scratch_dirs)
+        track_cuda = self.device.startswith("cuda") and torch.cuda.is_available()
+        if track_cuda:
+            torch.cuda.reset_peak_memory_stats(self.device)
+        usage_monitor.start()
         try:
             results = self.deployer.sweep()
             print(f'Saving results to {self.out_path}...')
             self.deployer.save_predictions(results, self.out_path)
+            with open(self.out_path / "covered_bounds.txt", "a") as f:
+                f.write(f"Run: {self.run_name}\n")
+                f.write(f"Bounds of DEM: {self.DEM_bounds}\n")
+                f.write(f"CRS of DEM: {self.DEM_crs}\n")
+                f.write(f"Tiles used: {', '.join(self.tiles_names)}\n")
         finally:
-            self.deployer.cleanup()  # remove scratch and tempfiles after use
-
-        # write bounds of DEM to a text file for reference
-        with open(self.out_path / "covered_bounds.txt", "a") as f:
-            f.write(f"Run: {self.run_name}\n")
-            f.write(f"Bounds of DEM: {self.DEM_bounds}\n")
-            f.write(f"CRS of DEM: {self.DEM_crs}\n")
-            f.write(f"Tiles used: {', '.join(self.tiles_names)}\n")
+            try:
+                usage_monitor.stop()
+            finally:
+                try:
+                    self.deployer.cleanup()  # remove scratch and tempfiles after use
+                finally:
+                    metrics = usage_monitor.metrics()
+                    if track_cuda:
+                        torch.cuda.synchronize(self.device)
+                        metrics["cuda_peak_allocated_bytes"] = (
+                            torch.cuda.max_memory_allocated(self.device)
+                        )
+                        metrics["cuda_peak_reserved_bytes"] = (
+                            torch.cuda.max_memory_reserved(self.device)
+                        )
+                    metrics_path = self.out_path / "inference_metrics.json"
+                    with open(metrics_path, "w", encoding="utf-8") as f:
+                        json.dump(metrics, f, indent=2)
 
         return results
 
