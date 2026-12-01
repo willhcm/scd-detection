@@ -129,7 +129,7 @@ class Pretrainer:
             raise RuntimeError("Validation dataloader is empty")
         return running / num_batches
 
-    def pretrain(self, dataloader, epochs, val_dataloader=None):
+    def pretrain(self, dataloader, epochs, scheduler, val_dataloader=None):
         bad_epochs = 0
 
         print(f"Starting pretraining for {epochs} epochs on {self.device}")
@@ -182,6 +182,8 @@ class Pretrainer:
                     f"Epoch {epoch + 1}/{epochs} - "
                     f"train loss: {train_loss:.4f}"
                 )
+                
+            scheduler.step()
 
         print("Finished pretraining")
         if self.best_state is not None:

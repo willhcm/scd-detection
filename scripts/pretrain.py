@@ -301,13 +301,21 @@ def main():
         patience=args.patience,
     )
 
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
+        optimizer,
+        T_max=args.epochs,
+        eta_min=1e-6,
+    )
+
     output = REPO_ROOT / args.output
     encoder_output = output.with_suffix(".pt")
     trainer.pretrain(
         dataloader,
         epochs=args.epochs,
         val_dataloader=val_dataloader,
+        scheduler=scheduler,
     )
+    
     trainer.save_encoder(encoder_output)
 
     stats_output = encoder_output.with_name(

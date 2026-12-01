@@ -1,8 +1,8 @@
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
-import logging
+import sys
 from contextlib import contextmanager
-log = logging.getLogger(__name__)
+import time
 
 def prefetch(fn, items, workers=3):
     it = iter(items)
@@ -19,9 +19,6 @@ def prefetch(fn, items, workers=3):
                 q.append((nxt, ex.submit(fn, nxt)))
             yield x, f.result()
 
-import time
-
-
 def rss_split():
     out = {}
     with open("/proc/self/status") as f:
@@ -31,14 +28,19 @@ def rss_split():
                 out[k] = int(v.split()[0]) // 1024   # MiB
     return out
 
-
 @contextmanager
 def stage(name):
     t = time.perf_counter()
+    print(f"Starting stage: {name}", file=sys.stderr, flush=True)
     try:
         yield
     finally:
         m = rss_split()
-        log.info(f"{name}: {time.perf_counter() - t:.0f}s | "
-                 f"anon {m.get('RssAnon', 0)} MiB, file {m.get('RssFile', 0)} MiB, "
-                 f"shmem {m.get('RssShmem', 0)} MiB")
+        print(
+            f"Finished stage: {name} in {time.perf_counter() - t:.0f}s | "
+            f"anon {m.get('RssAnon', 0)} MiB, "
+            f"file {m.get('RssFile', 0)} MiB, "
+            f"shmem {m.get('RssShmem', 0)} MiB",
+            file=sys.stderr,
+            flush=True,
+        )
