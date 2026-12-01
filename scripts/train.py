@@ -14,6 +14,7 @@ def main(
     epochs=50,
     batch_size=8,
     run=None,
+    pretrained_encoder=None,
     LORO_CV=False,
     random_split=False,
     device="cuda" if torch.cuda.is_available() else "cpu", 
@@ -55,7 +56,7 @@ def main(
     """
 
     folded_out_regions = [] if folded_out_regions is None else folded_out_regions
-    trainer = Trainer(root, device=device)
+    trainer = Trainer(root, device=device, pretrained_encoder=pretrained_encoder)
     out_path = REPO_ROOT / "results" / "training" / run
     out_path.mkdir(parents=True, exist_ok=True)
 
@@ -86,6 +87,7 @@ if __name__ == "__main__":
     parser.add_argument("--epochs", type=int, default=50, help="Number of training epochs.")
     parser.add_argument("--batch_size", type=int, default=8, help="Batch size for training.")
     parser.add_argument("--run", type=str, default=None, help="Name of the run to save the best model and training metrics.")
+    parser.add_argument("--pretrained_encoder", type=str, default=None, help="Pretrained Mask R-CNN backbone state dict produced by scripts/pretrain.py.")
     parser.add_argument("--LORO_CV", action="store_true", help="Perform Leave-One-Region-Out Cross-Validation.")
     parser.add_argument("--random_split", action="store_true", help="Perform random split training instead of LORO-CV.")
     parser.add_argument("--device", type=str, default="cuda" if torch.cuda.is_available() else "cpu", help="Device to run the model on (e.g., 'cuda' or 'cpu').")

@@ -244,17 +244,17 @@ class WindowedDataSource:
                 crs=dst_crs, transform=transform, width=width, height=height,
                 dtype="float32", nodata=nodata,
                 tiled=True, blockxsize=512, blockysize=512,
-                compress="deflate", BIGTIFF="IF_SAFER")
+                compress="none", BIGTIFF="IF_SAFER")
 
-            with rio.open(dst_path, "w", **profile) as dst:
-                for i in range(1, src.count + 1):
-                    reproject(
-                        source=rio.band(src, i),
-                        destination=rio.band(dst, i),
-                        src_nodata=nodata,
-                        dst_nodata=nodata,
-                        resampling=Resampling.cubic,
-                        num_threads=system.get().gdal_threads)
+            n = system.get().gdal_threads
+            with rio.Env(GDAL_CACHEMAX=2048):
+                with rio.open(dst_path, "w", **profile) as dst:
+                    for i in range(1, src.count + 1):
+                        reproject(
+                            source=rio.band(src, i), destination=rio.band(dst, i),
+                            src_nodata=nodata, dst_nodata=nodata,
+                            resampling=Resampling.cubic,
+                            num_threads=n, warp_mem_limit=1024)
 
         return dst_path
 

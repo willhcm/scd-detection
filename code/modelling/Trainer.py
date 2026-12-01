@@ -42,7 +42,7 @@ class Trainer():
     checkpoint and metric format stays consistent across training strategies.
     """
 
-    def __init__(self, root, device):
+    def __init__(self, root, device, pretrained_encoder=None):
         """Create a trainer and connect it to a dataset wrapper.
 
         Parameters
@@ -56,6 +56,7 @@ class Trainer():
         self.root = root
         self.dset = DatasetWrapper(root)
         self.device = device
+        self.pretrained_encoder = pretrained_encoder
         self.set_seed(42)
 
     @staticmethod
@@ -99,6 +100,19 @@ class Trainer():
         """
         train_loader, val_loader = self.dset.get_loaders(folded_out_region, batch_size, random_train=random_train, test_size=test_size)
         model = MaskRCNN()
+        if self.pretrained_encoder:
+            encoder_path = Path(self.pretrained_encoder)
+            if not encoder_path.is_file():
+                raise FileNotFoundError(
+                    f"Pretrained encoder checkpoint not found: {encoder_path}"
+                )
+            encoder_state = torch.load(
+                encoder_path,
+                map_location="cpu",
+                weights_only=True,
+            )
+            model.model.backbone.load_state_dict(encoder_state, strict=True)
+            print(f"Loaded pretrained backbone from {encoder_path}")
 
         print(f"Training on {len(train_loader.dataset)} samples, validating on {len(val_loader.dataset)} samples.")
         print(f"Training device: {self.device}; batches per epoch: {len(train_loader)}.", flush=True)
@@ -373,7 +387,6 @@ class VetoTrainer():
                 loss = criterion(outputs.squeeze(), labels.float())
                 loss.backward()
                 optimizer.step()
-
                 train_loss += loss.item()
 
             train_loss /= len(train_loader)

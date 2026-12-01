@@ -1,54 +1,209 @@
 # pretrainer class for pretraining the model on unlabeled DEM data
 # Approach based on Contrastive Predictive Coding.
-
 import sys
 from pathlib import Path
 
-CODE_DIR = Path("../../code").resolve()
+# Resolve against this file so imports work regardless of the process cwd.
+REPO_ROOT = Path(__file__).resolve().parents[2]
+CODE_DIR = REPO_ROOT / "code"
 sys.path.insert(0, str(CODE_DIR))
 
-from modelling.MaskRCNN import MaskRCNN
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
-class CPCModel(nn.Module):
-    def __init__(self, context_size):
-        super(CPCModel, self).__init__()
-        self.encoder = MaskRCNN().model.backbone
-        self.context_size = context_size
-        self.context_network = ...
-        
-        self.predictor = nn.Linear(self.encoder.output_dim, self.encoder.output_dim)
-        ...
+from modelling.MaskRCNN import MaskRCNN, MaskRCNNDataset
+import random
+import numpy as np
+import cv2
+import rasterio
+from rasterio.windows import Window
+from scipy.ndimage import uniform_filter
+import torch
+
+class RowCausalConv(nn.Module):
+    # output row i only sees input rows i-1 and i
+    def __init__(self, dim):
+        super().__init__()
+        self.conv = nn.Conv2d(dim, dim, kernel_size=(2, 1))
 
     def forward(self, x):
-        ...
+        return self.conv(F.pad(x, (0, 0, 1, 0)))
+
+
+class CPCModel(nn.Module):
+    def __init__(self, patch_size=64, stride=32, n_steps=3, proj_dim=128, temp=0.1):
+        super().__init__()
+        self.encoder = MaskRCNN().model.backbone
+        for p in self.encoder.parameters():
+            p.requires_grad = True
+
+        dim = self.encoder.out_channels
+        self.patch_size = patch_size
+        self.stride = stride
+        self.temp = temp
+
+        layers = []
+        for _ in range(3):
+            layers += [RowCausalConv(dim), nn.ReLU(inplace=True), nn.Conv2d(dim, dim, 1), nn.ReLU(inplace=True)]
+        self.context_network = nn.Sequential(*layers)
+        self.up = 800 / 512
+
+        self.predictors = nn.ModuleList([nn.Linear(dim, proj_dim) for _ in range(n_steps)])
+        self.target_proj = nn.Linear(dim, proj_dim)
+
+    def encode_patches(self, x, res):
+        B, C, H, W = x.shape
+        p, s = self.patch_size, self.stride
+        gh, gw = (H - p) // s + 1, (W - p) // s + 1
+
+        patches = F.unfold(x, p, stride=s)
+        patches = patches.transpose(1, 2).reshape(B * gh * gw, C, p, p)
+        if self.up != 1.0:
+            patches = F.interpolate(patches, scale_factor=self.up, mode="bilinear", align_corners=False)
+
+        self.encoder.set_condition(res.repeat_interleave(gh * gw, dim=0))
+        feats = self.encoder(patches)["3"]
+        return feats.mean(dim=(2, 3)).reshape(B, gh, gw, -1)
+
+    def forward(self, x, res):
+        z = self.encode_patches(x, res)                         # B, gh, gw, D
+        gh = z.shape[1]
+
+        c = self.context_network(z.permute(0, 3, 1, 2)).permute(0, 2, 3, 1)
+        targets = F.normalize(self.target_proj(z), dim=-1)
+
+        loss = 0.0
+        for k, head in enumerate(self.predictors, start=1):
+            if gh - k < 1:
+                break
+            pred = F.normalize(head(c[:, :gh - k]), dim=-1).flatten(0, 2)
+            tgt = targets[:, k:].flatten(0, 2)
+
+            # every other future patch in the batch is a negative
+            logits = pred @ tgt.T / self.temp
+            labels = torch.arange(len(pred), device=x.device)
+            loss = loss + F.cross_entropy(logits, labels)
+
+        return loss / len(self.predictors)
+
+
+def collate_images(batch):
+    # the labelled dataset returns (image, target); pretraining only needs image + resolution
+    images = torch.stack([img for img, _ in batch])
+    res = torch.stack([t["resolution"] for _, t in batch])
+    return images, res
+
 
 class Pretrainer:
-    def __init__(self, model, optimizer, criterion, device):
-        self.model = model
+    def __init__(self, model, optimizer, device, log_every=10):
+        self.model = model.to(device)
         self.optimizer = optimizer
-        self.criterion = criterion
         self.device = device
+        self.log_every = log_every
 
     def pretrain(self, dataloader, epochs):
         self.model.train()
         for epoch in range(epochs):
-            running_loss = 0.0
-            for i, data in enumerate(dataloader):
-                inputs = data['dem'].to(self.device)
-                labels = data['label'].to(self.device)
+            running = 0.0
+            for i, (images, res) in enumerate(dataloader):
+                images = images.to(self.device)
+                res = res.to(self.device)
 
                 self.optimizer.zero_grad()
-
-                outputs = self.model(inputs)
-                loss = self.criterion(outputs, labels)
+                loss = self.model(images, res)
                 loss.backward()
                 self.optimizer.step()
 
-                running_loss += loss.item()
-                if i % 10 == 9:  # print every 10 mini-batches
-                    print(f"[{epoch + 1}, {i + 1}] loss: {running_loss / 10:.3f}")
-                    running_loss = 0.0
+                running += loss.item()
+                if (i + 1) % self.log_every == 0:
+                    print(f"[{epoch + 1}, {i + 1}] loss: {running / self.log_every:.3f}")
+                    running = 0.0
 
         print("Finished pretraining")
+
+    def save_encoder(self, path):
+        torch.save(self.model.encoder.state_dict(), path)
+
+
+
+LAYERS = ["DEM", "DEM_SLOPE", "RR", "LAPLACE"]
+
+
+def derive_bands(dem, res):
+    # swap these for whatever you used to build the labelled tiles
+    gy, gx = np.gradient(dem, res)
+    slope = np.degrees(np.arctan(np.hypot(gx, gy)))
+    m = uniform_filter(dem, 5)
+    rr = np.sqrt(np.maximum(uniform_filter(dem ** 2, 5) - m ** 2, 0))
+    lap = cv2.Laplacian(dem, cv2.CV_32F)
+    return np.stack([dem, slope, rr, lap]).astype(np.float32)
+
+
+class DEMPretrainDataset(MaskRCNNDataset):
+    def __init__(self, raster_paths, norm_stats, crop=256, length=20000,
+                 scale_range=(1.0, 6.0), max_nodata=0.05, augment=True):
+        super().__init__(raster_paths, norm_stats, augment=augment)
+        self.crop = crop
+        self.length = length
+        self.scale_range = scale_range
+        self.max_nodata = max_nodata
+        self._src = {}  # opened lazily so each worker gets its own handles
+
+    def __len__(self):
+        return self.length
+
+    def _open(self, path):
+        if path not in self._src:
+            self._src[path] = rasterio.open(path)
+        return self._src[path]
+
+    def _sample(self):
+        src = self._open(random.choice(self.paths))
+        res0 = abs(src.transform.a)
+
+        # read a bigger window and shrink it -> fake coarser resolutions for FiLM
+        lo, hi = np.log(self.scale_range[0]), np.log(self.scale_range[1])
+        f = np.exp(random.uniform(lo, hi))
+        f = min(f, min(src.height, src.width) / self.crop)
+        size = int(self.crop * f)
+
+        row = random.randint(0, src.height - size)
+        col = random.randint(0, src.width - size)
+        arr = src.read(1, window=Window(col, row, size, size), masked=True)
+
+        if np.ma.getmaskarray(arr).mean() > self.max_nodata:
+            return None
+        dem = arr.filled(np.nan).astype(np.float32)
+        ok = np.isfinite(dem)
+        if not ok.any():
+            return None
+        dem[~ok] = np.median(dem[ok])
+
+        if size != self.crop:
+            dem = cv2.resize(dem, (self.crop, self.crop), interpolation=cv2.INTER_AREA)
+        res = res0 * size / self.crop
+        return derive_bands(dem, res), res
+
+    def __getitem__(self, idx):
+        for _ in range(20):
+            out = self._sample()
+            if out is not None:
+                break
+        else:
+            raise RuntimeError("no valid crop found, check nodata / paths")
+        image, res = out
+
+        li = {n: i for i, n in enumerate(LAYERS)}
+        idxs = list(range(len(LAYERS)))
+
+        if self.augment:
+            dummy = np.zeros(image.shape[1:], np.float32)
+            image, _, res = self._spatial_augment(image, dummy, res)
+
+        image = self.handle_outliers(image, li, idxs)
+        image = self._normalise(image, li, idxs)
+
+        r = np.log1p(res) / np.log1p(self.norm_stats["max_res"])
+        r = self._augment_resolution(r)
+        return torch.from_numpy(image), {"resolution": torch.tensor([r], dtype=torch.float32)}
