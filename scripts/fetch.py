@@ -36,7 +36,7 @@ def main():
 
     names = set()
     for z in zones:
-        names.update(loader.wanted(f"EPSG:326{z:02d}", args.buffer, lat))
+        names.update(loader.wanted(f"EPSG:326{z:02d}", args.buffer, lat)[0])
     names = sorted(names)
     print(f"{len(zones)} zones, {len(names)} unique tiles", flush=True)
     loader.download(names)
