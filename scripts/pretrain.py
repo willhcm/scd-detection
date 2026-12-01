@@ -149,7 +149,12 @@ def main():
     parser.add_argument("--batch_size", type=int, default=128)
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--length", type=int, default=20000)
-    parser.add_argument("--val_length", type=int, default=4000)
+    parser.add_argument(
+        "--val_length",
+        type=int,
+        default=None,
+        help="Validation samples per epoch; defaults to min(--length, 4000).",
+    )
     parser.add_argument("--val_split", type=float, default=0.2)
     parser.add_argument("--patience", type=int, default=10)
     parser.add_argument("--crop", type=int, default=256)
@@ -168,6 +173,9 @@ def main():
     parser.add_argument("--device", type=str, default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--no_augment", action="store_true")
     args = parser.parse_args()
+    val_length = min(args.length, 4000) if args.val_length is None else args.val_length
+    if val_length <= 0:
+        parser.error("--val_length must be greater than zero")
 
     if bool(args.raster_root) == bool(args.raster_paths):
         parser.error("Provide exactly one of --raster_root or --raster_paths")
@@ -252,7 +260,7 @@ def main():
             raster_paths=val_paths,
             norm_stats=norm_stats,
             crop=args.crop,
-            length=args.val_length,
+            length=val_length,
             scale_range=(args.scale_min, args.scale_max),
             max_nodata=args.max_nodata,
             augment=False,
@@ -265,6 +273,9 @@ def main():
             collate_fn=collate_images,
             pin_memory=args.device.startswith("cuda"),
             persistent_workers=args.workers > 0,
+        )
+        print(
+            f"Samples per epoch: {args.length} train, {val_length} validation"
         )
 
     model = CPCModel(

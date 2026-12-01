@@ -21,6 +21,7 @@ import rasterio
 from rasterio.windows import Window
 from scipy.ndimage import uniform_filter
 import torch
+from tqdm.auto import tqdm
 
 class RowCausalConv(nn.Module):
     # output row i only sees input rows i-1 and i
@@ -114,7 +115,12 @@ class Pretrainer:
         self.model.eval()
         running = 0.0
         num_batches = 0
-        for images, res in dataloader:
+        for images, res in tqdm(
+            dataloader,
+            total=len(dataloader),
+            desc="Validation",
+            leave=False,
+        ):
             images = images.to(self.device)
             res = res.to(self.device)
             running += self.model(images, res).item()
