@@ -19,7 +19,7 @@ import numpy as np
 import cv2
 import rasterio
 from rasterio.windows import Window
-from scipy.ndimage import uniform_filter
+from scipy.ndimage import gaussian_filter
 import torch
 from tqdm.auto import tqdm
 
@@ -182,7 +182,7 @@ class Pretrainer:
                     f"Epoch {epoch + 1}/{epochs} - "
                     f"train loss: {train_loss:.4f}"
                 )
-                
+
             scheduler.step()
 
         print("Finished pretraining")
@@ -201,11 +201,10 @@ LAYERS = ["DEM", "DEM_SLOPE", "RR", "LAPLACE"]
 
 
 def derive_bands(dem, res):
-    # swap these for whatever you used to build the labelled tiles
     gy, gx = np.gradient(dem, res)
     slope = np.degrees(np.arctan(np.hypot(gx, gy)))
-    m = uniform_filter(dem, 5)
-    rr = np.sqrt(np.maximum(uniform_filter(dem ** 2, 5) - m ** 2, 0))
+    smooth = gaussian_filter(dem, 12)
+    rr = dem - smooth
     lap = cv2.Laplacian(dem, cv2.CV_32F)
     return np.stack([dem, slope, rr, lap]).astype(np.float32)
 

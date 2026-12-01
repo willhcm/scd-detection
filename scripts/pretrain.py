@@ -206,18 +206,17 @@ def main():
         if len(raster_paths) < 2:
             raise RuntimeError(
                 "Validation requires at least two raster inputs so train and "
-                "validation rasters can remain separate"
-            )
+                "validation rasters can remain separate")
+
         shuffled_paths = raster_paths.copy()
         random.Random(args.seed).shuffle(shuffled_paths)
         n_val = max(1, int(round(len(shuffled_paths) * args.val_split)))
         n_val = min(n_val, len(shuffled_paths) - 1)
         train_paths = shuffled_paths[:-n_val]
         val_paths = shuffled_paths[-n_val:]
-        print(
-            f"Validation split: {len(train_paths)} training rasters, "
-            f"{len(val_paths)} validation rasters"
-        )
+
+        print(f"Validating on {[str(path) for path in val_paths]} rasters")
+        print(f'Training on {[str(path) for path in train_paths]} rasters')
     else:
         train_paths = raster_paths
         val_paths = None
