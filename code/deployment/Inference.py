@@ -48,9 +48,6 @@ class _InferenceUsageMonitor:
                 text=True,
             )
             return int(result.stdout.strip()) * 1024
-        raise RuntimeError(
-            f"Peak process memory monitoring is unsupported on {sys.platform}"
-        )
 
     def _memmap_bytes(self):
         total = 0

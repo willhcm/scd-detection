@@ -173,7 +173,9 @@ def main():
     parser.add_argument("--device", type=str, default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--no_augment", action="store_true")
     args = parser.parse_args()
-    val_length = min(args.length, 4000) if args.val_length is None else args.val_length
+
+    val_length = args.length * args.val_split if args.val_length is None else args.val_length
+    
     if val_length <= 0:
         parser.error("--val_length must be greater than zero")
 
