@@ -33,7 +33,7 @@ class RowCausalConv(nn.Module):
 
 
 class CPCModel(nn.Module):
-    def __init__(self, patch_size=64, stride=32, n_steps=3, proj_dim=128, temp=0.1):
+    def __init__(self, patch_size=64, stride=64, n_steps=3, proj_dim=128, temp=0.1):
         super().__init__()
         self.encoder = MaskRCNN().model.backbone
         for p in self.encoder.parameters():
@@ -125,11 +125,14 @@ class Pretrainer:
 
     def pretrain(self, dataloader, epochs, val_dataloader=None):
         bad_epochs = 0
+
+        print(f"Starting pretraining for {epochs} epochs on {self.device}")
         for epoch in range(epochs):
             self.model.train()
             running = 0.0
             epoch_loss = 0.0
             num_batches = 0
+
             for i, (images, res) in enumerate(dataloader):
                 images = images.to(self.device)
                 res = res.to(self.device)
@@ -142,11 +145,12 @@ class Pretrainer:
                 running += loss.item()
                 epoch_loss += loss.item()
                 num_batches += 1
-                
+
             train_loss = epoch_loss / max(num_batches, 1)
             self.train_losses.append(train_loss)
-
+            print(f"Epoch {epoch + 1}/{epochs} - train loss: {train_loss:.4f}")
             if val_dataloader is not None:
+                print(f"Epoch {epoch + 1}/{epochs} - train loss: {train_loss:.4f} - validating...")
                 val_loss = self.validate(val_dataloader)
                 self.val_losses.append(val_loss)
                 print(
