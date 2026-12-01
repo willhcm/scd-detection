@@ -6,7 +6,7 @@ import boto3
 from botocore import UNSIGNED
 from botocore.config import Config
 from osgeo import gdal
-from pyproj import CRS
+from pyproj import CRS, Transformer
 
 gdal.UseExceptions()
 
@@ -47,7 +47,7 @@ class Cop30Loader:
         lats = range(math.floor(south), math.ceil(north))
         have = self._listing()
         names = [tile_name(la, (lo + 180) % 360 - 180) for la in lats for lo in lons]
-        return [n for n in names if n in have]
+        return [n for n in names if n in have], (west, south, east, north)
 
     def _fetch(self, name):
         target = os.path.join(self.tile_dir, name + ".tif")
@@ -67,16 +67,27 @@ class Cop30Loader:
         with ThreadPoolExecutor(self.workers) as pool:
             return list(pool.map(self._fetch, names))
 
-    def warp_zone(self, epsg, out_path, res=30, buffer_deg=0.25, lat_range=None):
-        names = self.wanted(epsg, buffer_deg, lat_range)
+    def warp_zone(self, epsg, out_path, res=30, buffer_deg=0.1, lat_range=None):
+        names, (west, south, east, north) = self.wanted(epsg, buffer_deg, lat_range)
         if not names:
             raise ValueError(f"no tiles for {epsg}")
         tiles = self.download(names)
+
+        bounds = (
+            west - buffer_deg,
+            south - buffer_deg,
+            east + buffer_deg,
+            north + buffer_deg
+        )
+
+        to_zone = Transformer.from_crs("EPSG:4326", epsg, always_xy=True)
+        out_bounds = to_zone.transform_bounds(*bounds, densify_pts=21)
 
         gdal.Warp(
             out_path,
             tiles,
             dstSRS=epsg,
+            outputBounds=out_bounds,
             xRes=res,
             yRes=res,
             resampleAlg="cubic",
