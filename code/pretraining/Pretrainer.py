@@ -9,6 +9,7 @@ CODE_DIR = REPO_ROOT / "code"
 sys.path.insert(0, str(CODE_DIR))
 
 import torch
+import copy
 import torch.nn as nn
 import torch.nn.functional as F
 
@@ -96,16 +97,39 @@ def collate_images(batch):
 
 
 class Pretrainer:
-    def __init__(self, model, optimizer, device, log_every=10):
+    def __init__(self, model, optimizer, device, log_every=10, patience=None):
         self.model = model.to(device)
         self.optimizer = optimizer
         self.device = device
         self.log_every = log_every
+        self.patience = patience
+        self.train_losses = []
+        self.val_losses = []
+        self.best_val_loss = float("inf")
+        self.best_epoch = -1
+        self.best_state = None
 
-    def pretrain(self, dataloader, epochs):
-        self.model.train()
+    @torch.inference_mode()
+    def validate(self, dataloader):
+        self.model.eval()
+        running = 0.0
+        num_batches = 0
+        for images, res in dataloader:
+            images = images.to(self.device)
+            res = res.to(self.device)
+            running += self.model(images, res).item()
+            num_batches += 1
+        if num_batches == 0:
+            raise RuntimeError("Validation dataloader is empty")
+        return running / num_batches
+
+    def pretrain(self, dataloader, epochs, val_dataloader=None):
+        bad_epochs = 0
         for epoch in range(epochs):
+            self.model.train()
             running = 0.0
+            epoch_loss = 0.0
+            num_batches = 0
             for i, (images, res) in enumerate(dataloader):
                 images = images.to(self.device)
                 res = res.to(self.device)
@@ -116,13 +140,49 @@ class Pretrainer:
                 self.optimizer.step()
 
                 running += loss.item()
+                epoch_loss += loss.item()
+                num_batches += 1
                 if (i + 1) % self.log_every == 0:
                     print(f"[{epoch + 1}, {i + 1}] loss: {running / self.log_every:.3f}")
                     running = 0.0
+            train_loss = epoch_loss / max(num_batches, 1)
+            self.train_losses.append(train_loss)
+
+            if val_dataloader is not None:
+                val_loss = self.validate(val_dataloader)
+                self.val_losses.append(val_loss)
+                print(
+                    f"Epoch {epoch + 1}/{epochs} - "
+                    f"train loss: {train_loss:.4f} - val loss: {val_loss:.4f}"
+                )
+                if val_loss < self.best_val_loss:
+                    self.best_val_loss = val_loss
+                    self.best_epoch = epoch + 1
+                    self.best_state = copy.deepcopy(self.model.encoder.state_dict())
+                    bad_epochs = 0
+                    print(f"New best encoder at epoch {self.best_epoch}")
+                else:
+                    bad_epochs += 1
+                if self.patience is not None and bad_epochs >= self.patience:
+                    print(
+                        f"Early stopping after {epoch + 1} epochs "
+                        f"with no validation improvement for {bad_epochs} epochs"
+                    )
+                    break
+            else:
+                print(
+                    f"Epoch {epoch + 1}/{epochs} - "
+                    f"train loss: {train_loss:.4f}"
+                )
 
         print("Finished pretraining")
+        if self.best_state is not None:
+            self.model.encoder.load_state_dict(self.best_state)
 
     def save_encoder(self, path):
+        if self.best_state is not None:
+            torch.save(self.best_state, path)
+            return
         torch.save(self.model.encoder.state_dict(), path)
 
 
@@ -205,5 +265,6 @@ class DEMPretrainDataset(MaskRCNNDataset):
         image = self._normalise(image, li, idxs)
 
         r = np.log1p(res) / np.log1p(self.norm_stats["max_res"])
-        r = self._augment_resolution(r)
+        if self.augment:
+            r = self._augment_resolution(r)
         return torch.from_numpy(image), {"resolution": torch.tensor([r], dtype=torch.float32)}

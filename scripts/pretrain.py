@@ -149,6 +149,9 @@ def main():
     parser.add_argument("--batch_size", type=int, default=8)
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--length", type=int, default=20000)
+    parser.add_argument("--val_length", type=int, default=4000)
+    parser.add_argument("--val_split", type=float, default=0.2)
+    parser.add_argument("--patience", type=int, default=10)
     parser.add_argument("--crop", type=int, default=256)
     parser.add_argument("--patch_size", type=int, default=64)
     parser.add_argument("--stride", type=int, default=32)
@@ -186,25 +189,47 @@ def main():
         if not Path(path).is_file():
             raise FileNotFoundError(f"Raster not found: {path}")
 
+    if not 0.0 <= args.val_split < 1.0:
+        parser.error("--val_split must be in the range [0, 1)")
+    if args.val_split > 0.0:
+        if len(raster_paths) < 2:
+            raise RuntimeError(
+                "Validation requires at least two raster inputs so train and "
+                "validation rasters can remain separate"
+            )
+        shuffled_paths = raster_paths.copy()
+        random.Random(args.seed).shuffle(shuffled_paths)
+        n_val = max(1, int(round(len(shuffled_paths) * args.val_split)))
+        n_val = min(n_val, len(shuffled_paths) - 1)
+        train_paths = shuffled_paths[:-n_val]
+        val_paths = shuffled_paths[-n_val:]
+        print(
+            f"Validation split: {len(train_paths)} training rasters, "
+            f"{len(val_paths)} validation rasters"
+        )
+    else:
+        train_paths = raster_paths
+        val_paths = None
+
     if args.norm_stats:
         norm_stats = load_norm_stats(args.norm_stats)
     elif args.labeled_root:
         norm_stats = DatasetWrapper(args.labeled_root).normalization_stats
     else:
         resolutions = []
-        for path in raster_paths:
+        for path in train_paths:
             with rasterio.open(path) as src:
                 resolutions.append(abs(src.transform.a))
         max_res = max(resolutions) * args.scale_max
         norm_stats = compute_norm_stats(
-            raster_paths,
+            train_paths,
             max_res=max_res,
             crop=args.crop,
             seed=args.seed,
         )
 
     dataset = DEMPretrainDataset(
-        raster_paths=raster_paths,
+        raster_paths=train_paths,
         norm_stats=norm_stats,
         crop=args.crop,
         length=args.length,
@@ -221,6 +246,26 @@ def main():
         pin_memory=args.device.startswith("cuda"),
         persistent_workers=args.workers > 0,
     )
+    val_dataloader = None
+    if val_paths:
+        val_dataset = DEMPretrainDataset(
+            raster_paths=val_paths,
+            norm_stats=norm_stats,
+            crop=args.crop,
+            length=args.val_length,
+            scale_range=(args.scale_min, args.scale_max),
+            max_nodata=args.max_nodata,
+            augment=False,
+        )
+        val_dataloader = DataLoader(
+            val_dataset,
+            batch_size=args.batch_size,
+            shuffle=False,
+            num_workers=args.workers,
+            collate_fn=collate_images,
+            pin_memory=args.device.startswith("cuda"),
+            persistent_workers=args.workers > 0,
+        )
 
     model = CPCModel(
         patch_size=args.patch_size,
@@ -234,19 +279,40 @@ def main():
         lr=args.learning_rate,
         weight_decay=args.weight_decay,
     )
-    trainer = Pretrainer(model, optimizer, args.device, log_every=args.log_every)
+    trainer = Pretrainer(
+        model,
+        optimizer,
+        args.device,
+        log_every=args.log_every,
+        patience=args.patience,
+    )
 
     output = REPO_ROOT / args.output
     encoder_output = output.with_suffix(".pt")
-    trainer.pretrain(dataloader, epochs=args.epochs)
+    trainer.pretrain(
+        dataloader,
+        epochs=args.epochs,
+        val_dataloader=val_dataloader,
+    )
     trainer.save_encoder(encoder_output)
 
     stats_output = encoder_output.with_name(
         encoder_output.stem + "_norm_stats.json"
     )
     save_norm_stats(stats_output, norm_stats)
+    metrics_output = encoder_output.with_name(
+        encoder_output.stem + "_metrics.npz"
+    )
+    np.savez_compressed(
+        metrics_output,
+        train_losses=np.asarray(trainer.train_losses, dtype=np.float32),
+        val_losses=np.asarray(trainer.val_losses, dtype=np.float32),
+        best_epoch=np.asarray(trainer.best_epoch, dtype=np.int32),
+        best_val_loss=np.asarray(trainer.best_val_loss, dtype=np.float32),
+    )
     print(f"Saved pretrained encoder to {encoder_output}")
     print(f"Saved normalization statistics to {stats_output}")
+    print(f"Saved pretraining metrics to {metrics_output}")
 
 
 if __name__ == "__main__":
