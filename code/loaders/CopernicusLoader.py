@@ -39,11 +39,11 @@ class Cop30Loader:
             self._have = set(body.read().decode().split())
         return self._have
 
-    def wanted(self, epsg, buffer_deg=1, lat_range=None):
+    def wanted(self, epsg, lat_range=None):
         west, south, east, north = CRS.from_user_input(epsg).area_of_use.bounds
         if lat_range:
             south, north = max(south, lat_range[0]), min(north, lat_range[1])
-        lons = range(math.floor(west) - buffer_deg, math.ceil(east) + buffer_deg)
+        lons = range(math.floor(west) - 1, math.ceil(east) +1 )
         lats = range(math.floor(south), math.ceil(north))
         have = self._listing()
         names = [tile_name(la, (lo + 180) % 360 - 180) for la in lats for lo in lons]
