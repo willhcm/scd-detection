@@ -44,7 +44,7 @@ class Cop30Loader:
         if lat_range:
             south, north = max(south, lat_range[0]), min(north, lat_range[1])
         lons = range(math.floor(west) - 1, math.ceil(east) +1 )
-        lats = range(math.floor(south), math.ceil(north))
+        lats = range(math.floor(south - 1), math.ceil(north + 1))
         have = self._listing()
         names = [tile_name(la, (lo + 180) % 360 - 180) for la in lats for lo in lons]
         return [n for n in names if n in have], (west, south, east, north)
@@ -68,7 +68,7 @@ class Cop30Loader:
             return list(pool.map(self._fetch, names))
 
     def warp_zone(self, epsg, out_path, res=30, buffer_deg=0.1, lat_range=None):
-        names, (west, south, east, north) = self.wanted(epsg, buffer_deg, lat_range)
+        names, (west, south, east, north) = self.wanted(epsg, lat_range)
         if not names:
             raise ValueError(f"no tiles for {epsg}")
         tiles = self.download(names)
