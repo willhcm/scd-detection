@@ -14,6 +14,7 @@ import rasterio
 import torch
 from rasterio.windows import Window
 from torch.utils.data import DataLoader
+import math
 
 from loaders.DatasetTools import DatasetWrapper
 from pretraining.Pretrainer import (
@@ -174,8 +175,8 @@ def main():
     parser.add_argument("--no_augment", action="store_true")
     args = parser.parse_args()
 
-    val_length = args.length * args.val_split if args.val_length is None else args.val_length
-    
+    val_length = math.ceil(args.length * args.val_split if args.val_length is None else args.val_length)
+
     if val_length <= 0:
         parser.error("--val_length must be greater than zero")
 
