@@ -3,6 +3,7 @@ import argparse
 import json
 import random
 import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -60,6 +61,117 @@ def load_norm_stats(path):
     if "max_res" not in stats:
         raise KeyError(f"Normalization statistics do not contain 'max_res': {path}")
     return stats
+
+
+GDAL_DTYPES = {
+    "uint8": "Byte",
+    "uint16": "UInt16",
+    "int16": "Int16",
+    "uint32": "UInt32",
+    "int32": "Int32",
+    "uint64": "UInt64",
+    "int64": "Int64",
+    "float32": "Float32",
+    "float64": "Float64",
+}
+
+
+def write_window_vrt(src, source_path, window, vrt_path):
+    width = int(window.width)
+    height = int(window.height)
+    root = ET.Element(
+        "VRTDataset",
+        rasterXSize=str(width),
+        rasterYSize=str(height),
+    )
+    if src.crs:
+        ET.SubElement(root, "SRS").text = src.crs.to_wkt()
+
+    transform = src.window_transform(window)
+    geotransform = (
+        transform.c, transform.a, transform.b,
+        transform.f, transform.d, transform.e,
+    )
+    ET.SubElement(root, "GeoTransform").text = ", ".join(
+        f"{value:.17g}" for value in geotransform
+    )
+
+    for band_number, dtype in enumerate(src.dtypes, start=1):
+        try:
+            gdal_dtype = GDAL_DTYPES[dtype]
+        except KeyError as exc:
+            raise ValueError(
+                f"Unsupported raster dtype {dtype!r} in {source_path}"
+            ) from exc
+
+        band = ET.SubElement(
+            root,
+            "VRTRasterBand",
+            dataType=gdal_dtype,
+            band=str(band_number),
+        )
+        nodata = src.nodatavals[band_number - 1]
+        if nodata is not None:
+            ET.SubElement(band, "NoDataValue").text = str(nodata)
+
+        simple_source = ET.SubElement(band, "SimpleSource")
+        ET.SubElement(
+            simple_source,
+            "SourceFilename",
+            relativeToVRT="0",
+        ).text = str(Path(source_path).resolve())
+        ET.SubElement(simple_source, "SourceBand").text = str(band_number)
+        ET.SubElement(
+            simple_source,
+            "SrcRect",
+            xOff=str(int(window.col_off)),
+            yOff=str(int(window.row_off)),
+            xSize=str(width),
+            ySize=str(height),
+        )
+        ET.SubElement(
+            simple_source,
+            "DstRect",
+            xOff="0",
+            yOff="0",
+            xSize=str(width),
+            ySize=str(height),
+        )
+
+    vrt_path.parent.mkdir(parents=True, exist_ok=True)
+    ET.ElementTree(root).write(vrt_path, encoding="UTF-8", xml_declaration=True)
+
+
+def split_rasters_to_vrts(raster_paths, val_split, vrt_dir):
+    if not 0.0 < val_split < 1.0:
+        raise ValueError("--val_split must be greater than 0 and less than 1")
+
+    train_paths = []
+    val_paths = []
+    vrt_dir = Path(vrt_dir)
+
+    for index, raster_path in enumerate(raster_paths):
+        source_path = Path(raster_path).resolve()
+        with rasterio.open(source_path) as src:
+
+            val_width = min(
+                max(int(round(src.width * val_split)), 1),
+                src.width - 1)
+            
+            train_width = src.width - val_width
+            train_window = Window(0, 0, train_width, src.height)
+            val_window = Window(train_width, 0, val_width, src.height)
+
+            raster_name = f"{index:05d}_{source_path.stem}"
+            train_vrt = vrt_dir / f"{raster_name}_train.vrt"
+            val_vrt = vrt_dir / f"{raster_name}_val.vrt"
+            write_window_vrt(src, source_path, train_window, train_vrt)
+            write_window_vrt(src, source_path, val_window, val_vrt)
+
+        train_paths.append(str(train_vrt))
+        val_paths.append(str(val_vrt))
+
+    return train_paths, val_paths
 
 
 def compute_norm_stats(raster_paths, max_res, samples=300, crop=256, seed=42):
@@ -156,7 +268,12 @@ def main():
         default=None,
         help="Validation samples per epoch; defaults to min(--length, 4000).",
     )
-    parser.add_argument("--val_split", type=float, default=0.2)
+    parser.add_argument(
+        "--val_split",
+        type=float,
+        default=0.2,
+        help="Fraction of each raster's eastern side reserved for validation.",
+    )
     parser.add_argument("--patience", type=int, default=10)
     parser.add_argument("--crop", type=int, default=256)
     parser.add_argument("--patch_size", type=int, default=64)
@@ -182,6 +299,8 @@ def main():
 
     if bool(args.raster_root) == bool(args.raster_paths):
         parser.error("Provide exactly one of --raster_root or --raster_paths")
+    if not 0.0 < args.val_split < 1.0:
+        parser.error("--val_split must be greater than 0 and less than 1")
 
     random.seed(args.seed)
     np.random.seed(args.seed)
@@ -192,34 +311,18 @@ def main():
     raster_paths = (
         find_rasters(args.raster_root)
         if args.raster_root
-        else [str(Path(path).resolve()) for path in args.raster_paths]
+        else [str(Path(path).resolve()) for path in args.raster_paths])
+
+    output = REPO_ROOT / args.output
+    vrt_dir = output.with_name(f"{output.stem}_split_vrts")
+    train_paths, val_paths = split_rasters_to_vrts(
+        raster_paths,
+        args.val_split,
+        vrt_dir,
     )
-    if not raster_paths:
-        raise RuntimeError("No raster paths supplied")
-    for path in raster_paths:
-        if not Path(path).is_file():
-            raise FileNotFoundError(f"Raster not found: {path}")
 
-    if not 0.0 <= args.val_split < 1.0:
-        parser.error("--val_split must be in the range [0, 1)")
-    if args.val_split > 0.0:
-        if len(raster_paths) < 2:
-            raise RuntimeError(
-                "Validation requires at least two raster inputs so train and "
-                "validation rasters can remain separate")
-
-        shuffled_paths = raster_paths.copy()
-        random.Random(args.seed).shuffle(shuffled_paths)
-        n_val = max(1, int(round(len(shuffled_paths) * args.val_split)))
-        n_val = min(n_val, len(shuffled_paths) - 1)
-        train_paths = shuffled_paths[:-n_val]
-        val_paths = shuffled_paths[-n_val:]
-
-        print(f"Validating on {[str(path) for path in val_paths]} rasters")
-        print(f'Training on {[str(path) for path in train_paths]} rasters')
-    else:
-        train_paths = raster_paths
-        val_paths = None
+    print(f"Created train/validation VRTs in {vrt_dir}")
+    print(f"Using {len(train_paths)} rasters for both training and validation")
 
     if args.norm_stats:
         norm_stats = load_norm_stats(args.norm_stats)
@@ -306,7 +409,6 @@ def main():
         eta_min=1e-6,
     )
 
-    output = REPO_ROOT / args.output
     encoder_output = output.with_suffix(".pt")
     trainer.pretrain(
         dataloader,
