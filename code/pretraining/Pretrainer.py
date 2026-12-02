@@ -217,13 +217,26 @@ def derive_bands(dem, res):
 
 class DEMPretrainDataset(MaskRCNNDataset):
     def __init__(self, raster_paths, norm_stats, crop=512, length=20000,
-                 scale_range=(0.5, 2), max_nodata=0.05, augment=True):
+                 scale_range=(0.5, 2), max_nodata=0.05, augment=True,):
         super().__init__(raster_paths, norm_stats, augment=augment)
         self.crop = crop
         self.length = length
         self.scale_range = scale_range
         self.max_nodata = max_nodata
+        self.coordinate_stride = crop 
+       
         self._src = {}  # opened lazily so each worker gets its own handles
+        self.all_coordinates = {path: self.possible_coordinates(path) for path in self.paths}
+
+        empty_paths = [path for path, coords in self.all_coordinates.items() if not coords]
+
+        if empty_paths:
+            raise ValueError(
+                "Could not generate tile coordinates for these rasters: "
+                + ", ".join(map(str, empty_paths))
+            )
+        
+        self.sample_paths = self._balanced_path_schedule()
 
     def __len__(self):
         return self.length
@@ -233,19 +246,67 @@ class DEMPretrainDataset(MaskRCNNDataset):
             self._src[path] = rasterio.open(path)
         return self._src[path]
 
-    def _sample(self):
-        src = self._open(random.choice(self.paths))
+    def possible_coordinates(self, path):
+        full = self.crop + 2 * PAD
+        with rasterio.open(path) as src:
+            min_window = min(full, src.height, src.width)
+            row_start = min_window / 2
+            col_start = min_window / 2
+            max_row = src.height - row_start
+            max_col = src.width - col_start
+
+        def centers(start, limit):
+            values = []
+            center = start
+            while center <= limit:
+                values.append(center)
+                center += self.coordinate_stride
+            if values[-1] != limit:
+                values.append(limit)
+            return values
+
+        # Coordinates are tile centers so resolution scaling stays centered on each location.
+        return [
+            (row, col)
+            for row in centers(row_start, max_row)
+            for col in centers(col_start, max_col)
+        ]
+
+    def _balanced_path_schedule(self):
+        paths = list(self.all_coordinates)
+        if self.length < len(paths):
+            raise ValueError(
+                "length must be at least the number of raster paths so each "
+                "raster can be represented in every epoch"
+            )
+
+        per_path = self.length // len(paths)
+        remainder = self.length % len(paths)
+        path_schedule = [path for path in paths for _ in range(per_path)]
+        path_schedule.extend(random.sample(paths, remainder))
+        random.shuffle(path_schedule)
+        return path_schedule
+
+    def _generate_tile(self, path, row, col):
+        src = self._open(path)
         res0 = abs(src.transform.a) # metres per pixel in x direction
         full = self.crop + 2 * PAD
+        center_row = row
+        center_col = col
+        max_size = int(2 * min(
+            center_row,
+            src.height - center_row,
+            center_col,
+            src.width - center_col))
 
         # resolution augmentation (real, physical) is done by scaling the crop size, not the DEM itself.
         lo, hi = np.log(self.scale_range[0]), np.log(self.scale_range[1]) # log scale range,  
         f = np.exp(random.uniform(lo, hi)) 
-        f = min(f, min(src.height, src.width) / full)
-        size = int(round(full * f)) # reads (size x size) window from raster
+        f = min(f, max_size / full)
+        size = max(1, min(max_size, int(round(full * f)))) # reads (size x size) window from raster
+        row = int(round(center_row - size / 2))
+        col = int(round(center_col - size / 2))
 
-        row = random.randint(0, src.height - size)
-        col = random.randint(0, src.width - size)
         arr = src.read(1, window=Window(col, row, size, size), masked=True)
 
         if np.ma.getmaskarray(arr).mean() > self.max_nodata:
@@ -268,13 +329,26 @@ class DEMPretrainDataset(MaskRCNNDataset):
         return bands, res
 
     def __getitem__(self, idx):
-        for _ in range(20):
-            out = self._sample()
-            if out is not None:
+        path = self.sample_paths[idx]
+        coordinates = self.all_coordinates[path]
+        row, col = random.choice(coordinates)
+        fallback_coordinates = random.sample(
+            coordinates,
+            min(19, len(coordinates)),
+        )
+        candidates = [
+            (row, col),
+            *(coord for coord in fallback_coordinates if coord != (row, col))]
+
+        for candidate_row, candidate_col in candidates:
+            sample = self._generate_tile(path, candidate_row, candidate_col)
+            if sample is not None:
+                image, res = sample
                 break
         else:
-            raise RuntimeError("no valid crop found, check nodata / paths")
-        image, res = out
+            raise RuntimeError(
+                f"No valid crop found in {path} after trying "
+                f"{len(candidates)} coordinates; check nodata / paths")
 
         li = {n: i for i, n in enumerate(LAYERS)}
         idxs = list(range(len(LAYERS)))
