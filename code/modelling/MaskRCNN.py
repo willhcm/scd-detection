@@ -6,7 +6,9 @@ from matplotlib import image
 CODE_DIR = Path("../../code").resolve()
 sys.path.insert(0, str(CODE_DIR))
 
-from torchvision.models.detection import maskrcnn_resnet18_fpn
+from torchvision.models import ResNet18_Weights
+from torchvision.models.detection import MaskRCNN as TorchvisionMaskRCNN
+from torchvision.models.detection.backbone_utils import resnet_fpn_backbone
 import torch.nn as nn
 from torchvision.models.detection.faster_rcnn import FastRCNNPredictor
 from torchvision.models.detection.mask_rcnn import MaskRCNNPredictor
@@ -89,17 +91,17 @@ class MaskRCNN(nn.Module):
     def __init__(
         self,
         num_classes=2,
-        pretrained=True,
+        pretrained=False,
         loss_weights = None):
 
         super().__init__()
 
-        # changed proposal thresholds 
-        weights = "DEFAULT" if pretrained else None
-        self.model = maskrcnn_resnet18_fpn(
-            weights=weights,
-            weights_backbone="DEFAULT" if pretrained else None,
-            trainable_backbone_layers=3)
+        backbone = resnet_fpn_backbone(
+            backbone_name="resnet18",
+            weights=ResNet18_Weights.DEFAULT if pretrained else None,
+            trainable_layers=3,
+        )
+        self.model = TorchvisionMaskRCNN(backbone, num_classes=num_classes)
 
         self.in_channels = 4
 
