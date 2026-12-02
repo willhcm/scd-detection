@@ -40,7 +40,10 @@ class CPCModel(nn.Module):
         for p in self.encoder.parameters():
             p.requires_grad = True
 
-        dim = self.encoder.out_channels
+        c_enc = self.encoder.out_channels
+        self.pool_proj = nn.Linear(4 * c_enc, c_enc)
+        dim = c_enc
+
         self.patch_size = patch_size
         self.stride = stride
         self.temp = temp
@@ -57,24 +60,27 @@ class CPCModel(nn.Module):
     def encode_patches(self, x, res):
         B, C, H, W = x.shape
         p, s = self.patch_size, self.stride
-        gh, gw = (H - p) // s + 1, (W - p) // s + 1
+        gh, gw = (H - p) // s + 1, (W - p) // s + 1 # gives an grid of patches, each of size p x p, with stride s
 
-        patches = F.unfold(x, p, stride=s)
-        patches = patches.transpose(1, 2).reshape(B * gh * gw, C, p, p)
+        patches = F.unfold(x, p, stride=s) # cuts image into non-overlapping patches of size p x p, with stride s.
+        patches = patches.transpose(1, 2).reshape(B * gh * gw, C, p, p) # reshape to (B * gh * gw, C, p, p) for processing by the encoder. batch dimension is multiplicative due to the unfolding of the image into patches. (i.e. several new inputs for context model)
         if self.up != 1.0:
             patches = F.interpolate(patches, scale_factor=self.up, mode="bilinear", align_corners=False)
 
-        self.encoder.set_condition(res.repeat_interleave(gh * gw, dim=0))
-        feats = self.encoder(patches)["3"]
-        return feats.mean(dim=(2, 3)).reshape(B, gh, gw, -1)
+        self.encoder.set_condition(res.repeat_interleave(gh * gw, dim=0)) # gives FilM encoderr the res value (repeat_interleave is used to repeat the res value for each patch in the batch)
+        out = self.encoder(patches)
+        feats = torch.cat([out[k].mean(dim=(2, 3)) for k in ("0", "1", "2", "3")], dim=1) # concatenate the features from the different layers of the encoder, taking the mean across spatial dimensions (2, 3) to get a single feature vector per patch.
+        feats = self.pool_proj(feats) # pool the features to lower dimensionality.
+        return feats.reshape(B, gh, gw, -1) # reshape to (B, gh, gw, D) where D is the feature dimension of the encoder output. This gives a grid of patch embeddings for each image in the batch.
 
     def forward(self, x, res):
-        z = self.encode_patches(x, res)                         # B, gh, gw, D
+        z = self.encode_patches(x, res)  # B, gh, gw, D. Grid of patch embeddings. Each patch embedding is a D-dimensional vector representing the features of the corresponding patch in the input image.
         gh = z.shape[1]
 
-        c = self.context_network(z.permute(0, 3, 1, 2)).permute(0, 2, 3, 1)
+        c = self.context_network(z.permute(0, 3, 1, 2)).permute(0, 2, 3, 1) # uses RowCausalConv to process the grid of patch embeddings and produce a context representation for each patch.
         targets = F.normalize(self.target_proj(z), dim=-1)
 
+        
         loss = 0.0
         for k, head in enumerate(self.predictors, start=1):
             if gh - k < 1:
