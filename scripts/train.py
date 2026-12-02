@@ -42,6 +42,8 @@ def main(
         Device to run the model on (e.g., 'cuda' or 'cpu').
     model : str, optional
         Model type to train, such as ``"MaskRCNN"`` or ``"UNET"``.
+    pretrained_encoder : str, optional
+        Path to a pretrained encoder state dictionary for the Mask R-CNN backbone.
 
     Returns
     -------
