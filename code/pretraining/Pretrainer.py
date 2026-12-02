@@ -198,7 +198,7 @@ class Pretrainer:
 
 
 LAYERS = ["DEM", "DEM_SLOPE", "RR", "LAPLACE"]
-
+PAD = 48 # 4 * sigma (12) for gaussian smoothing of RR
 
 def derive_bands(dem, res):
     gy, gx = np.gradient(dem, res)
@@ -210,8 +210,8 @@ def derive_bands(dem, res):
 
 
 class DEMPretrainDataset(MaskRCNNDataset):
-    def __init__(self, raster_paths, norm_stats, crop=256, length=20000,
-                 scale_range=(1.0, 6.0), max_nodata=0.05, augment=True):
+    def __init__(self, raster_paths, norm_stats, crop=512, length=20000,
+                 scale_range=(0.5, 2), max_nodata=0.05, augment=True):
         super().__init__(raster_paths, norm_stats, augment=augment)
         self.crop = crop
         self.length = length
@@ -229,13 +229,14 @@ class DEMPretrainDataset(MaskRCNNDataset):
 
     def _sample(self):
         src = self._open(random.choice(self.paths))
-        res0 = abs(src.transform.a)
+        res0 = abs(src.transform.a) # metres per pixel in x direction
+        full = self.crop + 2 * PAD
 
-        # read a bigger window and shrink it -> fake coarser resolutions for FiLM
-        lo, hi = np.log(self.scale_range[0]), np.log(self.scale_range[1])
-        f = np.exp(random.uniform(lo, hi))
-        f = min(f, min(src.height, src.width) / self.crop)
-        size = int(self.crop * f)
+        # resolution augmentation (real, physical) is done by scaling the crop size, not the DEM itself.
+        lo, hi = np.log(self.scale_range[0]), np.log(self.scale_range[1]) # log scale range,  
+        f = np.exp(random.uniform(lo, hi)) 
+        f = min(f, min(src.height, src.width) / full)
+        size = int(round(full * f)) # reads (size x size) window from raster
 
         row = random.randint(0, src.height - size)
         col = random.randint(0, src.width - size)
@@ -243,16 +244,22 @@ class DEMPretrainDataset(MaskRCNNDataset):
 
         if np.ma.getmaskarray(arr).mean() > self.max_nodata:
             return None
+
         dem = arr.filled(np.nan).astype(np.float32)
         ok = np.isfinite(dem)
         if not ok.any():
             return None
         dem[~ok] = np.median(dem[ok])
 
-        if size != self.crop:
-            dem = cv2.resize(dem, (self.crop, self.crop), interpolation=cv2.INTER_AREA)
-        res = res0 * size / self.crop
-        return derive_bands(dem, res), res
+        if size != full: # image is resized to (full x full) for the band derivation but the physical resolution is preserved in the res output.
+
+            # interpolation method depends on whether the DEM is being upsampled or downsampled.
+            interp = cv2.INTER_AREA if size > full else cv2.INTER_LINEAR # inter_area for downsampling, linear for upsampling.
+            dem = cv2.resize(dem, (full, full), interpolation=interp)
+
+        res = res0 * size / full # spacing after resize.
+        bands = derive_bands(dem, res)[:, PAD:-PAD, PAD:-PAD]
+        return bands, res
 
     def __getitem__(self, idx):
         for _ in range(20):

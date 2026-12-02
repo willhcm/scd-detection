@@ -260,7 +260,7 @@ def main():
     parser.add_argument("--output", type=str, default="results/pretraining/cpc_encoder.pt")
     parser.add_argument("--epochs", type=int, default=50)
     parser.add_argument("--batch_size", type=int, default=128)
-    parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--workers", type=int, default=12)
     parser.add_argument("--length", type=int, default=20000)
     parser.add_argument(
         "--val_length",
@@ -275,7 +275,7 @@ def main():
         help="Fraction of each raster's eastern side reserved for validation.",
     )
     parser.add_argument("--patience", type=int, default=10)
-    parser.add_argument("--crop", type=int, default=256)
+    parser.add_argument("--crop", type=int, default=512)
     parser.add_argument("--patch_size", type=int, default=64)
     parser.add_argument("--stride", type=int, default=32)
     parser.add_argument("--n_steps", type=int, default=3)

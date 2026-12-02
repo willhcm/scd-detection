@@ -50,8 +50,6 @@ logging.basicConfig(
 
 log = logging.getLogger(__name__)
 
-
-
 class Deployer:
     """
     Deployer class for running inference on a DEM using a Mask R-CNN model and a Veto classifier.
@@ -384,7 +382,7 @@ class Deployer:
                 best = np.fmax(best, cur)
             out[r0:r1] = best
 
-        workers = max(1, min(4, system.get().cpu_count // 2))
+        workers = max(1, system.get().cpu_count // 2)
         with ThreadPoolExecutor(workers) as ex:
             list(ex.map(do_band, range(0, h, band)))
 
@@ -418,11 +416,9 @@ class Deployer:
 
         requested_returns = self.cfg.requested_returns
 
-        with opt.stage("predict"):
-            predictions = self.predict()
+        predictions = self.predict()
 
-        with opt.stage("weighted_vote"):
-            results = self.weighted_vote(predictions)
+        results = self.weighted_vote(predictions)
 
         if 'raw' not in requested_returns:
             del predictions
@@ -437,18 +433,17 @@ class Deployer:
                 scratch_dir.unlink()
 
         if self.cfg.to_veto:
-            with opt.stage("veto"):
-                print("Applying Veto classifier to merged predictions...", flush=True)
-                veto_results = self.veto(results)
-                results.update({
-                    "predictions": veto_results['predictions'],
-                    "transform": veto_results['transform'],
-                    "crs": veto_results['crs'],
-                    "embeddings": veto_results['embeddings'],
-                    "features": veto_results['features']})
-                
-                if 'rejected' in veto_results:
-                    results['rejected'] = veto_results['rejected']
+            print("Applying Veto classifier to merged predictions...", flush=True)
+            veto_results = self.veto(results)
+            results.update({
+                "predictions": veto_results['predictions'],
+                "transform": veto_results['transform'],
+                "crs": veto_results['crs'],
+                "embeddings": veto_results['embeddings'],
+                "features": veto_results['features']})
+            
+            if 'rejected' in veto_results:
+                results['rejected'] = veto_results['rejected']
 
         keep_always = {"features", "obj_score", 'embeddings'} # for object metadata and scoring!
         return {k: v for k, v in results.items() if k in requested_returns or k in keep_always}
