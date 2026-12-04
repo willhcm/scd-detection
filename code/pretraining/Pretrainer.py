@@ -13,13 +13,15 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint
 
+from helpers.DEMFeatures import derive_dem_bands
 from modelling.MaskRCNN import MaskRCNN, MaskRCNNDataset
 import random
 import numpy as np
 import cv2
 import rasterio
+from affine import Affine
 from rasterio.windows import Window
-from scipy.ndimage import gaussian_filter
+from rasterio.warp import Resampling, reproject
 import torch
 from tqdm.auto import tqdm
 
@@ -285,15 +287,6 @@ class Pretrainer:
 LAYERS = ["DEM", "DEM_SLOPE", "RR", "LAPLACE"]
 PAD = 48 # 4 * sigma (12) for gaussian smoothing of RR
 
-def derive_bands(dem, res):
-    gy, gx = np.gradient(dem, res)
-    slope = np.degrees(np.arctan(np.hypot(gx, gy)))
-    smooth = gaussian_filter(dem, 12)
-    rr = dem - smooth
-    lap = cv2.Laplacian(dem, cv2.CV_32F)
-    return np.stack([dem, slope, rr, lap]).astype(np.float32)
-
-
 class DEMPretrainDataset(MaskRCNNDataset):
     def __init__(self, raster_paths, norm_stats, crop=512, length=20000,
                  scale_range=(0.5, 2), max_nodata=0.05, augment=True,):
@@ -380,13 +373,14 @@ class DEMPretrainDataset(MaskRCNNDataset):
 
         # resolution augmentation (real, physical) is done by scaling the crop size, not the DEM itself.
         lo, hi = np.log(self.scale_range[0]), np.log(self.scale_range[1]) # log scale range,  
-        f = np.exp(random.uniform(lo, hi)) 
+        f = np.exp(random.uniform(lo, hi)) if self.augment else 1.0
         f = min(f, max_size / full)
         size = max(1, min(max_size, int(round(full * f)))) # reads (size x size) window from raster
         row = int(round(center_row - size / 2))
         col = int(round(center_col - size / 2))
 
-        arr = src.read(1, window=Window(col, row, size, size), masked=True)
+        window = Window(col, row, size, size)
+        arr = src.read(1, window=window, masked=True)
 
         if np.ma.getmaskarray(arr).mean() > self.max_nodata:
             return None
@@ -398,13 +392,35 @@ class DEMPretrainDataset(MaskRCNNDataset):
         dem[~ok] = np.median(dem[ok])
 
         if size != full: # image is resized to (full x full) for the band derivation but the physical resolution is preserved in the res output.
-
-            # interpolation method depends on whether the DEM is being upsampled or downsampled.
-            interp = cv2.INTER_AREA if size > full else cv2.INTER_LINEAR # inter_area for downsampling, linear for upsampling.
-            dem = cv2.resize(dem, (full, full), interpolation=interp)
+            if src.crs is not None:
+                source_transform = src.window_transform(window)
+                destination_transform = source_transform * Affine.scale(
+                    size / full,
+                    size / full,
+                )
+                resized = np.empty((full, full), dtype=np.float32)
+                reproject(
+                    source=dem,
+                    destination=resized,
+                    src_transform=source_transform,
+                    src_crs=src.crs,
+                    dst_transform=destination_transform,
+                    dst_crs=src.crs,
+                    resampling=Resampling.cubic,
+                )
+                dem = resized
+            else:
+                interpolation = (
+                    cv2.INTER_AREA if size > full else cv2.INTER_LINEAR
+                )
+                dem = cv2.resize(
+                    dem,
+                    (full, full),
+                    interpolation=interpolation,
+                )
 
         res = res0 * size / full # spacing after resize.
-        bands = derive_bands(dem, res)[:, PAD:-PAD, PAD:-PAD]
+        bands = derive_dem_bands(dem, sigma_px=12)[:, PAD:-PAD, PAD:-PAD]
         return bands, res
 
     def __getitem__(self, idx):

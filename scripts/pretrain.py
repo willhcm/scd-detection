@@ -18,12 +18,12 @@ from torch.utils.data import DataLoader
 import math
 
 from loaders.DatasetTools import DatasetWrapper
+from helpers.DEMFeatures import derive_dem_bands
 from pretraining.Pretrainer import (
     CPCModel,
     DEMPretrainDataset,
     Pretrainer,
     collate_images,
-    derive_bands,
 )
 
 
@@ -182,7 +182,6 @@ def compute_norm_stats(raster_paths, max_res, samples=300, crop=256, seed=42):
     for _ in range(samples):
         path = raster_paths[rng.integers(0, len(raster_paths))]
         with rasterio.open(path) as src:
-            res = abs(src.transform.a)
             if src.width < crop or src.height < crop:
                 continue
             col = int(rng.integers(0, src.width - crop + 1))
@@ -198,7 +197,7 @@ def compute_norm_stats(raster_paths, max_res, samples=300, crop=256, seed=42):
         if not valid.any():
             continue
         dem[~valid] = np.median(dem[valid])
-        bands = derive_bands(dem, res)
+        bands = derive_dem_bands(dem, sigma_px=12)
 
         dem_rel = dem - np.median(dem)
         channel_values["DEM"].append(dem_rel.ravel()[::64])
@@ -250,7 +249,10 @@ def main():
     parser.add_argument(
         "--labeled_root",
         type=str,
-        help="Optional labeled tile root used to derive existing normalization statistics.",
+        help=(
+            "Labeled tile root used to estimate normalization statistics "
+            "with the default Mask R-CNN train/validation split."
+        ),
     )
     parser.add_argument(
         "--norm_stats",
@@ -349,7 +351,9 @@ def main():
     if args.norm_stats:
         norm_stats = load_norm_stats(args.norm_stats)
     elif args.labeled_root:
-        norm_stats = DatasetWrapper(args.labeled_root).normalization_stats
+        labeled_wrapper = DatasetWrapper(args.labeled_root)
+        labeled_wrapper.generate_dataset()
+        norm_stats = labeled_wrapper.normalization_stats
     else:
         resolutions = []
         for path in train_paths:

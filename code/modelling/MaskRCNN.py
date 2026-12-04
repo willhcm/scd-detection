@@ -443,7 +443,8 @@ class MaskRCNNDataset(Dataset):
 
         image = self.handle_outliers(image, li, band_indices)
         image = self._normalise(image, li, band_indices)
-        res_value = self._augment_resolution(res_value)
+        if self.augment:
+            res_value = self._augment_resolution(res_value)
         
         if not np.isfinite(image).all() or not np.isfinite(res_value):
             raise ValueError(f"Non-finite model input after preprocessing: {path}")

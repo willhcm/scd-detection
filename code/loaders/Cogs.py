@@ -16,7 +16,6 @@ from rasterio.crs import CRS
 from rasterio.features import rasterize
 from rasterio.transform import array_bounds, from_bounds
 from rasterio.warp import Resampling, calculate_default_transform, reproject
-from scipy.ndimage import gaussian_filter, laplace, sobel
 from shapely.geometry import box
 import matplotlib.pyplot as plt
 from pyproj import CRS as PyCRS, Transformer
@@ -36,6 +35,8 @@ SCENE_DEFAULT_LAYERS = ("DEM", "DEM_SLOPE", "RR", "LAPLACE")
 MAX_TILE_ATTEMPTS = 10
 
 sys.path.insert(0, str(CODE_DIR))
+
+from helpers.DEMFeatures import dem_laplacian, dem_slope, residual_relief
 
 
 class TileGenerator:
@@ -985,9 +986,7 @@ class DataSource:
 
 # DEM-derived feature helpers
 def _slope(a):
-    sx = sobel(a["DEM"], axis=0)
-    sy = sobel(a["DEM"], axis=1)
-    return np.sqrt(sx ** 2 + sy ** 2).astype(np.float32)
+    return dem_slope(a["DEM"])
 
 
 # multi-directional hillshade. returns a function for registry
@@ -1010,15 +1009,13 @@ def _hillshade(cell_size=1.0, altitude_deg=45.0, z_factor=1.0):
 def _make_rr(sigma_px, tile_res):
 
     def _fn(a):
-        dem = a["DEM"].astype(np.float64)
-        smooth = gaussian_filter(dem, sigma=sigma_px)
-        return (dem - smooth).astype(np.float32)
+        return residual_relief(a["DEM"], sigma_px)
 
     return _fn
 
 # curvature
 def _laplace(a):
-    return laplace(a["DEM"]).astype(np.float32)
+    return dem_laplacian(a["DEM"])
 
 
 def _build_feature_registry(sigma_px, cell_size, tile_res):
