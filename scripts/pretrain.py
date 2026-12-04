@@ -258,6 +258,14 @@ def main():
         help="JSON or NPZ normalization statistics. NPZ must contain a 'norm_stats' value.",
     )
     parser.add_argument("--output", type=str, default="results/pretraining/cpc_encoder.pt")
+    parser.add_argument(
+        "--continue_from",
+        type=str,
+        help=(
+            "Initialize the CPC encoder from a saved encoder state dict. "
+            "CPC context/projection layers and optimizer start fresh."
+        ),
+    )
     parser.add_argument("--epochs", type=int, default=50)
     parser.add_argument("--batch_size", type=int, default=128)
     parser.add_argument("--workers", type=int, default=12)
@@ -406,6 +414,20 @@ def main():
         patch_batch_size=args.patch_batch_size,
         contrastive_chunk_size=args.contrastive_chunk_size,
     )
+    if args.continue_from:
+        checkpoint = Path(args.continue_from)
+        if not checkpoint.is_file():
+            raise FileNotFoundError(
+                f"Encoder checkpoint not found: {checkpoint}"
+            )
+        encoder_state = torch.load(
+            checkpoint,
+            map_location="cpu",
+            weights_only=True,
+        )
+        model.encoder.load_state_dict(encoder_state, strict=True)
+        print(f"Initialized CPC encoder from {checkpoint}")
+
     optimizer = torch.optim.AdamW(
         model.parameters(),
         lr=args.learning_rate,

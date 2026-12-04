@@ -325,22 +325,29 @@ class MaskRCNNDataset(Dataset):
 
     def handle_outliers(self, image, li, band_indices):
         """
-        Handle outliers in the DEM, Slope, RR, and Laplace bands by clipping to the 1st and 99th percentiles.
+        Handle outliers in the DEM, Slope, RR, and Laplace bands
+        by clipping to the 0.5th and 99.5th percentiles.
+
+        Non-finite values are replaced with the median of the
+        respective band.
         """
         for band in ['DEM', 'DEM_SLOPE', 'RR', 'LAPLACE']:
             band_index = band_indices.index(li[band])
             band_data = image[band_index]
+
             valid = np.isfinite(band_data)
 
             if not valid.any():
                 raise ValueError(f"{band} contains no finite pixels")
 
-            fill_value = np.median(band_data[valid])
-            band_data = np.where(valid, band_data, fill_value)
-            lower_bound = np.percentile(band_data, 0.5)
-            upper_bound = np.percentile(band_data, 99.5)
+            valid_data = band_data[valid]
 
-            band_data = np.clip(band_data, lower_bound, upper_bound)
+            fill_value = np.median(valid_data)
+            lo, hi = np.percentile(valid_data, [0.5, 99.5])
+
+            band_data = np.where(valid, band_data, fill_value)
+            band_data = np.clip(band_data, lo, hi)
+
             image[band_index] = band_data
 
         return image
