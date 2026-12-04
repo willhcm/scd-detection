@@ -9,9 +9,9 @@ CODE_DIR = REPO_ROOT / "code"
 sys.path.insert(0, str(CODE_DIR))
 
 import torch
-import copy
 import torch.nn as nn
 import torch.nn.functional as F
+from torch.utils.checkpoint import checkpoint
 
 from modelling.MaskRCNN import MaskRCNN, MaskRCNNDataset
 import random
@@ -34,8 +34,19 @@ class RowCausalConv(nn.Module):
 
 
 class CPCModel(nn.Module):
-    def __init__(self, patch_size=64, stride=64, n_steps=3, proj_dim=128, temp=0.1):
+    def __init__(
+        self,
+        patch_size=64,
+        stride=64,
+        n_steps=3,
+        proj_dim=128,
+        temp=0.1,
+        patch_batch_size=256,
+        contrastive_chunk_size=1024,
+    ):
         super().__init__()
+        if patch_batch_size <= 0 or contrastive_chunk_size <= 0:
+            raise ValueError("Patch and contrastive chunk sizes must be positive")
         self.encoder = MaskRCNN().model.backbone
         for p in self.encoder.parameters():
             p.requires_grad = True
@@ -47,6 +58,8 @@ class CPCModel(nn.Module):
         self.patch_size = patch_size
         self.stride = stride
         self.temp = temp
+        self.patch_batch_size = patch_batch_size
+        self.contrastive_chunk_size = contrastive_chunk_size
 
         layers = []
         for _ in range(3):
@@ -58,20 +71,85 @@ class CPCModel(nn.Module):
         self.target_proj = nn.Linear(dim, proj_dim)
 
     def encode_patches(self, x, res):
-        B, C, H, W = x.shape
+        B, _, H, W = x.shape
         p, s = self.patch_size, self.stride
         gh, gw = (H - p) // s + 1, (W - p) // s + 1 # gives an grid of patches, each of size p x p, with stride s
 
-        patches = F.unfold(x, p, stride=s) # cuts image into non-overlapping patches of size p x p, with stride s.
-        patches = patches.transpose(1, 2).reshape(B * gh * gw, C, p, p) # reshape to (B * gh * gw, C, p, p) for processing by the encoder. batch dimension is multiplicative due to the unfolding of the image into patches. (i.e. several new inputs for context model)
-        if self.up != 1.0:
-            patches = F.interpolate(patches, scale_factor=self.up, mode="bilinear", align_corners=False)
+        patch_grid = (
+            x.unfold(2, p, s)
+            .unfold(3, p, s)
+            .permute(0, 2, 3, 1, 4, 5)
+        )
+        total_patches = B * gh * gw
+        embeddings = []
 
-        self.encoder.set_condition(res.repeat_interleave(gh * gw, dim=0)) # gives FilM encoderr the res value (repeat_interleave is used to repeat the res value for each patch in the batch)
-        out = self.encoder(patches)
-        feats = torch.cat([out[k].mean(dim=(2, 3)) for k in ("0", "1", "2", "3")], dim=1) # concatenate the features from the different layers of the encoder, taking the mean across spatial dimensions (2, 3) to get a single feature vector per patch.
-        feats = self.pool_proj(feats) # pool the features to lower dimensionality.
-        return feats.reshape(B, gh, gw, -1) # reshape to (B, gh, gw, D) where D is the feature dimension of the encoder output. This gives a grid of patch embeddings for each image in the batch.
+        def encode_chunk(patches, conditions):
+            if self.up != 1.0:
+                patches = F.interpolate(
+                    patches,
+                    scale_factor=self.up,
+                    mode="bilinear",
+                    align_corners=False,
+                )
+            self.encoder.set_condition(conditions)
+            out = self.encoder(patches)
+            feats = torch.cat(
+                [out[k].mean(dim=(2, 3)) for k in ("0", "1", "2", "3")],
+                dim=1,
+            )
+            return self.pool_proj(feats)
+
+        for start in range(0, total_patches, self.patch_batch_size):
+            stop = min(start + self.patch_batch_size, total_patches)
+            indices = torch.arange(start, stop, device=x.device)
+            image_indices = torch.div(indices, gh * gw, rounding_mode="floor")
+            grid_indices = indices.remainder(gh * gw)
+            rows = torch.div(grid_indices, gw, rounding_mode="floor")
+            cols = grid_indices.remainder(gw)
+            patches = patch_grid[image_indices, rows, cols]
+            conditions = res.index_select(0, image_indices)
+
+            if self.training and torch.is_grad_enabled():
+                feats = checkpoint(
+                    encode_chunk,
+                    patches,
+                    conditions,
+                    use_reentrant=False,
+                )
+            else:
+                feats = encode_chunk(patches, conditions)
+            embeddings.append(feats)
+
+        return torch.cat(embeddings).reshape(B, gh, gw, -1)
+
+    def _contrastive_loss(self, pred, tgt):
+        losses = []
+        for start in range(0, len(pred), self.contrastive_chunk_size):
+            stop = min(start + self.contrastive_chunk_size, len(pred))
+            pred_chunk = pred[start:stop]
+            labels = torch.arange(start, stop, device=pred.device)
+
+            def chunk_loss(predictions, targets, chunk_labels):
+                logits = predictions @ targets.T / self.temp
+                return F.cross_entropy(
+                    logits,
+                    chunk_labels,
+                    reduction="sum",
+                )
+
+            if self.training and torch.is_grad_enabled():
+                chunk_loss_value = checkpoint(
+                    chunk_loss,
+                    pred_chunk,
+                    tgt,
+                    labels,
+                    use_reentrant=False,
+                )
+            else:
+                chunk_loss_value = chunk_loss(pred_chunk, tgt, labels)
+            losses.append(chunk_loss_value)
+
+        return torch.stack(losses).sum() / len(pred)
 
     def forward(self, x, res):
         z = self.encode_patches(x, res)  # B, gh, gw, D. Grid of patch embeddings. Each patch embedding is a D-dimensional vector representing the features of the corresponding patch in the input image.
@@ -89,9 +167,7 @@ class CPCModel(nn.Module):
             tgt = targets[:, k:].flatten(0, 2)
 
             # every other future patch in the batch is a negative
-            logits = pred @ tgt.T / self.temp
-            labels = torch.arange(len(pred), device=x.device)
-            loss = loss + F.cross_entropy(logits, labels)
+            loss = loss + self._contrastive_loss(pred, tgt)
 
         return loss / len(self.predictors)
 
@@ -172,7 +248,10 @@ class Pretrainer:
                 if val_loss < self.best_val_loss:
                     self.best_val_loss = val_loss
                     self.best_epoch = epoch + 1
-                    self.best_state = copy.deepcopy(self.model.encoder.state_dict())
+                    self.best_state = {
+                        key: value.detach().cpu().clone()
+                        for key, value in self.model.encoder.state_dict().items()
+                    }
                     bad_epochs = 0
                     print(f"New best encoder at epoch {self.best_epoch}")
                 else:

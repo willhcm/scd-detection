@@ -18,7 +18,6 @@ STAGE_LRS = {
         "rpn": 2.5e-4,
         "roi_heads": 2.5e-4,
         "film": 2.5e-3,
-        "conv1": 2.5e-3,
         "fpn": 0.0,
         "layer4": 0.0,
         "layer3": 0.0,
@@ -27,7 +26,6 @@ STAGE_LRS = {
         "rpn": 1e-4,
         "roi_heads": 1e-4,
         "film": 1e-4,
-        "conv1": 1e-4,
         "fpn": 1e-5,
         "layer4": 0.0,
         "layer3": 0.0,
@@ -35,7 +33,6 @@ STAGE_LRS = {
     3: {
         "rpn": 1e-5,
         "roi_heads": 1e-5,
-        "conv1": 1e-5,
         "film": 1e-5,
         "fpn": 1e-6,
         "layer4": 1e-5,
@@ -44,7 +41,6 @@ STAGE_LRS = {
     4: {
         "rpn": 1e-6,
         "roi_heads": 1e-6,
-        "conv1": 1e-6,
         "film": 1e-6,
         "fpn": 1e-7,
         "layer4": 1e-6,
@@ -201,11 +197,6 @@ def build_staged_optimizer(model, weight_decay=1e-4):
                 "name": "roi_heads",
                 "params": model.model.roi_heads.parameters(),
                 "lr": 1e-3,
-            },
-            {
-                "name": "conv1",
-                "params": model.model.backbone.body.conv1.parameters(),
-                "lr": 5e-5,
             },
             {
                 "name": "fpn",

@@ -278,6 +278,18 @@ def main():
     parser.add_argument("--crop", type=int, default=512)
     parser.add_argument("--patch_size", type=int, default=64)
     parser.add_argument("--stride", type=int, default=32)
+    parser.add_argument(
+        "--patch_batch_size",
+        type=int,
+        default=256,
+        help="Number of image patches encoded at once; lower this to reduce peak GPU memory.",
+    )
+    parser.add_argument(
+        "--contrastive_chunk_size",
+        type=int,
+        default=1024,
+        help="Number of predictions per contrastive-logit chunk.",
+    )
     parser.add_argument("--n_steps", type=int, default=3)
     parser.add_argument("--proj_dim", type=int, default=128)
     parser.add_argument("--temperature", type=float, default=0.1)
@@ -296,6 +308,8 @@ def main():
 
     if val_length <= 0:
         parser.error("--val_length must be greater than zero")
+    if args.patch_batch_size <= 0 or args.contrastive_chunk_size <= 0:
+        parser.error("--patch_batch_size and --contrastive_chunk_size must be positive")
 
     if bool(args.raster_root) == bool(args.raster_paths):
         parser.error("Provide exactly one of --raster_root or --raster_paths")
@@ -389,6 +403,8 @@ def main():
         n_steps=args.n_steps,
         proj_dim=args.proj_dim,
         temp=args.temperature,
+        patch_batch_size=args.patch_batch_size,
+        contrastive_chunk_size=args.contrastive_chunk_size,
     )
     optimizer = torch.optim.AdamW(
         model.parameters(),
