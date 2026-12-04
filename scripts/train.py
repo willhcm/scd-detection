@@ -18,7 +18,8 @@ def main(
     LORO_CV=False,
     random_split=False,
     device="cuda" if torch.cuda.is_available() else "cpu", 
-    test_size=0.2,):
+    test_size=0.2,
+    workers=4):
 
     """Train an SCD detection MaskRCNN using the selected training strategy.
 
@@ -44,6 +45,8 @@ def main(
         Model type to train, such as ``"MaskRCNN"`` or ``"UNET"``.
     pretrained_encoder : str, optional
         Path to a pretrained encoder state dictionary for the Mask R-CNN backbone.
+    workers : int, optional
+        Number of DataLoader worker processes.
 
     Returns
     -------
@@ -64,7 +67,13 @@ def main(
 
     if LORO_CV:
         regions = folded_out_regions
-        trainer.LORO_CV(regions, out_path, epochs=epochs, batch_size=batch_size)
+        trainer.LORO_CV(
+            regions,
+            out_path,
+            epochs=epochs,
+            batch_size=batch_size,
+            num_workers=workers,
+        )
 
     elif random_split:
         trainer.random_split(
@@ -72,14 +81,16 @@ def main(
             epochs=epochs,
             batch_size=batch_size,
             exclude_region=folded_out_regions[0] if folded_out_regions else None,
-            test_size=test_size,)
+            test_size=test_size,
+            num_workers=workers)
 
     else:
         trainer.train_fold(
             folded_out_region=folded_out_regions[0],
             epochs=epochs,
             batch_size=batch_size,
-            out_path=out_path)
+            out_path=out_path,
+            num_workers=workers)
 
 
 if __name__ == "__main__":
@@ -88,6 +99,7 @@ if __name__ == "__main__":
     parser.add_argument("--folded_out_regions", nargs="+", default=[])
     parser.add_argument("--epochs", type=int, default=50, help="Number of training epochs.")
     parser.add_argument("--batch_size", type=int, default=8, help="Batch size for training.")
+    parser.add_argument("--workers", type=int, default=4, help="DataLoader worker processes.")
     parser.add_argument("--run", type=str, default=None, help="Name of the run to save the best model and training metrics.")
     parser.add_argument("--pretrained_encoder", type=str, default=None, help="Pretrained Mask R-CNN backbone state dict produced by scripts/pretrain.py.")
     parser.add_argument("--LORO_CV", action="store_true", help="Perform Leave-One-Region-Out Cross-Validation.")
@@ -95,5 +107,7 @@ if __name__ == "__main__":
     parser.add_argument("--device", type=str, default="cuda" if torch.cuda.is_available() else "cpu", help="Device to run the model on (e.g., 'cuda' or 'cpu').")
     parser.add_argument("--test_size", type=float, default=0.2, help="Proportion of the dataset to include in the validation split when using random split training.")
     args = parser.parse_args()
+    if args.workers < 0:
+        parser.error("--workers must be non-negative")
 
     main(**vars(args))

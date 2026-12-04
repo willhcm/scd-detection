@@ -143,10 +143,6 @@ class MaskRCNN(nn.Module):
         for parameter in self.model.roi_heads.parameters():
             parameter.requires_grad = True
 
-        # New input convolution.
-        for parameter in self.model.backbone.body.conv1.parameters():
-            parameter.requires_grad = True
-
         if stage >= 2:
             # Adapt the feature pyramid.
             for parameter in self.model.backbone.fpn.parameters():
@@ -226,6 +222,8 @@ class MaskRCNNDataset(Dataset):
         self.seen_resolutions = []
         self.object_sizes = []
         self.real_object_diameters = []
+        self.record_stats = True
+        self.return_diagnostics = False
 
     def __len__(self):
         return len(self.paths)
@@ -443,11 +441,14 @@ class MaskRCNNDataset(Dataset):
             "area": areas,
             "iscrowd": iscrowd,
             "resolution": torch.tensor([res_value], dtype=torch.float32)}
+        if self.return_diagnostics:
+            target["_physical_resolution"] = torch.tensor([res], dtype=torch.float32)
         
-        self.seen_resolutions.append(res_value)
-        self.object_sizes.extend(np.sqrt(areas))
         real_object_diameter = np.sqrt(areas) * res 
-        self.real_object_diameters.append(real_object_diameter)
+        if self.record_stats:
+            self.seen_resolutions.append(res_value)
+            self.object_sizes.extend(np.sqrt(areas))
+            self.real_object_diameters.append(real_object_diameter)
 
         image = torch.from_numpy(image)
 

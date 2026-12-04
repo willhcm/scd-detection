@@ -45,18 +45,30 @@ class DatasetWrapper():
         self.resolutions_positive_distribution = {}
         self.normalization_stats = {}
 
-    def get_loaders(self, folded_out_region, batch_size, random_train=False, test_size=0.2):
+    def get_loaders(
+        self,
+        folded_out_region,
+        batch_size,
+        random_train=False,
+        test_size=0.2,
+        num_workers=0,
+        pin_memory=False,
+    ):
         """Build the detector train and validation loaders.
 
         This is the main handoff to ``Trainer``. It selects a geographic
         holdout or random split, applies a diameter-aware sampler to the
         training dataset, and uses the shared Mask R-CNN collator for
-        variable-length instance targets.
+        variable-length instance targets. ``num_workers`` controls parallel
+        sample loading, and ``pin_memory`` enables faster host-to-device copies.
         """
         if random_train:
             train_set, val_set = self.generate_random_split(test_size=test_size, exclude_region=folded_out_region)
         else:
             train_set, val_set = self.generate_dataset(folded_out_region)
+
+        if num_workers < 0:
+            raise ValueError("num_workers must be non-negative")
 
         sampler = self._diameter_weighted_sampler(train_set.paths, alpha=0.4)
 
@@ -64,16 +76,20 @@ class DatasetWrapper():
             raise ValueError("test_size must be between 0.05 and 0.5.")
         
         train_loader = DataLoader(train_set,
-                    num_workers=0,
+                    num_workers=num_workers,
                     batch_size=batch_size,
                     collate_fn=collate_fn,
-                    sampler=sampler)
+                    sampler=sampler,
+                    pin_memory=pin_memory,
+                    persistent_workers=num_workers > 0)
 
         val_loader = DataLoader(val_set,
                     shuffle=False,
-                    num_workers=0,
+                    num_workers=num_workers,
                     batch_size=batch_size,
-                    collate_fn=collate_fn)
+                    collate_fn=collate_fn,
+                    pin_memory=pin_memory,
+                    persistent_workers=num_workers > 0)
 
         return train_loader, val_loader
 

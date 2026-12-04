@@ -67,7 +67,17 @@ class Trainer():
         if torch.cuda.is_available():
             torch.cuda.manual_seed_all(seed)
 
-    def train_fold(self, folded_out_region, epochs=50, batch_size=8, out_path=None, random_train=False, exclude_region=None, test_size=0.2):
+    def train_fold(
+        self,
+        folded_out_region,
+        epochs=50,
+        batch_size=8,
+        out_path=None,
+        random_train=False,
+        exclude_region=None,
+        test_size=0.2,
+        num_workers=4,
+    ):
         """Train and validate one detector split.
 
         ``DatasetWrapper.get_loaders`` determines whether this is a geographic
@@ -85,6 +95,8 @@ class Trainer():
             Maximum number of epochs.
         batch_size : int, default=8
             Number of tiles per optimization batch.
+        num_workers : int, default=4
+            Number of data-loading worker processes.
         out_path : pathlib.Path
             Directory for metrics, distributions, and the checkpoint.
         random_train : bool, default=False
@@ -98,7 +110,17 @@ class Trainer():
         tuple
             The metric dictionary and the best model state dictionary.
         """
-        train_loader, val_loader = self.dset.get_loaders(folded_out_region, batch_size, random_train=random_train, test_size=test_size)
+        train_loader, val_loader = self.dset.get_loaders(
+            folded_out_region,
+            batch_size,
+            random_train=random_train,
+            test_size=test_size,
+            num_workers=num_workers,
+            pin_memory=self.device.startswith("cuda"),
+        )
+        train_loader.dataset.record_stats = False
+        train_loader.dataset.return_diagnostics = True
+        val_loader.dataset.record_stats = False
         model = MaskRCNN()
         if self.pretrained_encoder:
             encoder_path = Path(self.pretrained_encoder)
@@ -138,6 +160,9 @@ class Trainer():
         best_loss = float("inf")
         best_state = None
         best_epoch = -1
+        seen_resolutions = []
+        object_sizes = []
+        real_object_diameters = []
 
         optimizer = build_staged_optimizer(model, weight_decay=1e-4)
 
@@ -167,27 +192,49 @@ class Trainer():
             for i, (images, targets) in enumerate(pbar):
                 frac = (epoch - s + i / len(train_loader)) / (e - s)
                 set_stage_progress(optimizer, current_stage, frac)
-                images = [img.to(device) for img in images]
+                non_blocking = device.type == "cuda"
+                # Save one epoch of diagnostics instead of growing them every epoch.
+                if epoch == 0:
+                    for target in targets:
+                        physical_res = target.pop("_physical_resolution").item()
+                        areas = target["area"].numpy()
+                        seen_resolutions.append(target["resolution"].item())
+                        sizes = np.sqrt(areas)
+                        object_sizes.extend(sizes)
+                        real_object_diameters.append(sizes * physical_res)
+                else:
+                    for target in targets:
+                        target.pop("_physical_resolution")
 
+                optimizer.zero_grad(set_to_none=True)
+                images = [
+                    img.to(device, non_blocking=non_blocking)
+                    for img in images
+                ]
                 targets = [
-                    {k: v.to(device) for k, v in t.items()}
+                    {
+                        k: v.to(device, non_blocking=non_blocking)
+                        for k, v in t.items()
+                    }
                     for t in targets
                 ]
 
-                resolutions = torch.stack([t["resolution"] for t in targets]).to(device)
+                resolutions = torch.stack(
+                    [t["resolution"] for t in targets]
+                ).to(device, non_blocking=non_blocking)
                 
                 loss_dict = model(images, resolutions, targets)
 
                 losses = sum(loss for loss in loss_dict.values())
 
-                optimizer.zero_grad()
                 losses.backward()
                 optimizer.step()
 
-                train_loss += losses.item()
+                loss_value = losses.item()
+                train_loss += loss_value
 
                 pbar.set_postfix({
-                    "loss": float(losses.detach().cpu())
+                    "loss": loss_value
                 })
 
             train_loss /= len(train_loader)
@@ -227,7 +274,10 @@ class Trainer():
             if _val_loss < best_loss:
                 best_loss = _val_loss
                 best_epoch = epoch + 1
-                best_state = copy.deepcopy(model.state_dict())
+                best_state = {
+                    key: value.detach().cpu().clone()
+                    for key, value in model.state_dict().items()
+                }
 
                 print(
                     f"Saved new best model at epoch {best_epoch} "
@@ -250,19 +300,18 @@ class Trainer():
                    'bbox_ious': bbox_ious}
 
         np.savez_compressed(out_path / f"training_metrics_fold_{folded_out_region}.npz", **results)
-        ds = train_loader.dataset
         np.savez_compressed(
             out_path / "res_size_distributions.npz",
-            seen_resolutions=np.concatenate([np.ravel(r) for r in ds.seen_resolutions]),
-            object_sizes=np.concatenate([np.ravel(s) for s in ds.object_sizes]),
-            real_object_diameters=np.concatenate([np.ravel(d) for d in ds.real_object_diameters]),
+            seen_resolutions=np.asarray(seen_resolutions, dtype=np.float32),
+            object_sizes=np.asarray(object_sizes, dtype=np.float32),
+            real_object_diameters=np.concatenate(real_object_diameters),
         )
 
         self.save_model(best_state, out_path, folded_out_region)
 
         return results, best_state 
 
-    def LORO_CV(self, regions, out_path, epochs=50, batch_size=8):
+    def LORO_CV(self, regions, out_path, epochs=50, batch_size=8, num_workers=4):
         """Run :meth:`train_fold` once for each held-out region.
 
         Each fold receives its own directory and checkpoint. A compressed
@@ -274,12 +323,26 @@ class Trainer():
             fold_out_path = out_path / f"fold_{region}"
             fold_out_path.mkdir(parents=True, exist_ok=True)
             print(f"\n holding out {region}")
-            results[region] = self.train_fold(region, out_path=fold_out_path, epochs=epochs, batch_size=batch_size)
+            results[region] = self.train_fold(
+                region,
+                out_path=fold_out_path,
+                epochs=epochs,
+                batch_size=batch_size,
+                num_workers=num_workers,
+            )
 
         np.savez_compressed(out_path / "LORO_CV_results.npz", **results)
         
 
-    def random_split(self, out_path, epochs=50, batch_size=8, exclude_region=None, test_size=0.2):
+    def random_split(
+        self,
+        out_path,
+        epochs=50,
+        batch_size=8,
+        exclude_region=None,
+        test_size=0.2,
+        num_workers=4,
+    ):
         """Train one reproducible random 80/20 split.
 
         The split is delegated to :class:`DatasetWrapper`, and all outputs are
@@ -289,7 +352,15 @@ class Trainer():
         fold_out_path = out_path / "random_split"
         fold_out_path.mkdir(parents=True, exist_ok=True)
 
-        results, state = self.train_fold(folded_out_region=exclude_region, epochs=epochs, batch_size=batch_size, out_path=fold_out_path, random_train=True, test_size=test_size)
+        results, state = self.train_fold(
+            folded_out_region=exclude_region,
+            epochs=epochs,
+            batch_size=batch_size,
+            out_path=fold_out_path,
+            random_train=True,
+            test_size=test_size,
+            num_workers=num_workers,
+        )
 
         np.savez_compressed(fold_out_path / "random_split_results.npz", **results)
 

@@ -113,6 +113,7 @@ def merge_masks(masks, h, w):
 
 def evaluate_maskrcnn_metrics(model, val_loader, device, mask_thresh=0.5, score_thresh=0.5):
     model.eval()
+    non_blocking = torch.device(device).type == "cuda"
 
     tp = fp = fn = 0           # object level
     ptp = pfp = pfn = 0        # pixel level, global counts
@@ -121,8 +122,17 @@ def evaluate_maskrcnn_metrics(model, val_loader, device, mask_thresh=0.5, score_
 
     with torch.no_grad():
         for images, targets in val_loader:
-            res = torch.stack([t["resolution"] for t in targets]).to(device)
-            outputs = model([im.to(device) for im in images], resolutions=res)
+            res = torch.stack([t["resolution"] for t in targets]).to(
+                device,
+                non_blocking=non_blocking,
+            )
+            outputs = model(
+                [
+                    im.to(device, non_blocking=non_blocking)
+                    for im in images
+                ],
+                resolutions=res,
+            )
 
             for image, out, tgt in zip(images, outputs, targets):
                 h, w = image.shape[-2:]
@@ -247,12 +257,25 @@ def val_loss(model, loader, device):
     Computes the validation loss for a given model and data loader.
     """
     model.train()
+    non_blocking = torch.device(device).type == "cuda"
     total, n = 0.0, 0
     parts = {}
     for imgs, targets in loader:
-        imgs = [i.to(device) for i in imgs]
-        resolutions = torch.stack([t["resolution"] for t in targets]).to(device)
-        targets = [{k: v.to(device) for k, v in t.items()} for t in targets]
+        imgs = [
+            i.to(device, non_blocking=non_blocking)
+            for i in imgs
+        ]
+        resolutions = torch.stack([t["resolution"] for t in targets]).to(
+            device,
+            non_blocking=non_blocking,
+        )
+        targets = [
+            {
+                k: v.to(device, non_blocking=non_blocking)
+                for k, v in t.items()
+            }
+            for t in targets
+        ]
         losses = model(imgs, resolutions, targets)
         total += sum(losses.values()).item() * len(imgs)
         n += len(imgs)
