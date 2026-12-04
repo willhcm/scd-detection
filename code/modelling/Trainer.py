@@ -76,8 +76,8 @@ class Trainer():
         random_train=False,
         exclude_region=None,
         test_size=0.2,
-        num_workers=4,
-    ):
+        num_workers=4):
+        
         """Train and validate one detector split.
 
         ``DatasetWrapper.get_loaders`` determines whether this is a geographic
