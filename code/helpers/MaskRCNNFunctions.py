@@ -15,9 +15,9 @@ from torchvision.ops import box_iou
 ## Displayed in Table 1 of the report.
 STAGE_LRS = {
     1: {
-        "rpn": 2.5e-4,
-        "roi_heads": 2.5e-4,
-        "film": 2.5e-3,
+        "rpn": 1e-3,
+        "roi_heads": 1e-3,
+        "film": 1e-3,
         "fpn": 0.0,
         "layer4": 0.0,
         "layer3": 0.0,
@@ -46,6 +46,18 @@ STAGE_LRS = {
         "layer4": 1e-6,
         "layer3": 1e-6,
     },
+
+    5: {
+        "rpn": 1e-6,
+        "roi_heads": 1e-6,
+        "film": 1e-6,
+        "fpn": 1e-7,
+        "layer4": 1e-6,
+        "layer3": 1e-6,
+        "layer2": 1e-6,
+        "layer1": 1e-6,
+        "conv1": 1e-6,
+    }
 }
 
 def collate_fn(batch):

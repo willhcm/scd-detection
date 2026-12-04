@@ -152,8 +152,8 @@ class Trainer():
         val_ious = []
         bbox_ious = []
         current_stage = 1
-        stage_start = {1: 0, 2: 50, 3: 70, 4: 90}
-        stage_end = {1: 50, 2: 70, 3: 90, 4: epochs}
+        stage_start = {1: 0, 2: 50, 3: 90, 4: 110, 5: 130}
+        stage_end = {1: 50, 2: 90, 3: 110, 4: 130, 5: epochs}
 
         patience = 20
         bad_epochs = 0
@@ -180,6 +180,10 @@ class Trainer():
 
             elif epoch == 90:
                 current_stage = 4
+                apply_training_stage(model, optimizer, current_stage)
+
+            elif epoch == 110:
+                current_stage = 5
                 apply_training_stage(model, optimizer, current_stage)
 
             s, e = stage_start[current_stage], stage_end[current_stage]

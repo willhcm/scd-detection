@@ -157,6 +157,16 @@ class MaskRCNN(nn.Module):
             for parameter in self.model.backbone.body.layer3.parameters():
                 parameter.requires_grad = True
 
+        if stage > 4:
+            for parameter in self.model.backbone.body.layer2.parameters():
+                parameter.requires_grad = True
+
+            for parameter in self.model.backbone.body.layer1.parameters():
+                parameter.requires_grad = True
+
+            for parameter in self.model.backbone.body.conv1.parameters():
+                parameter.requires_grad = True
+
     def _replace_input_conv(self, in_channels):
         """
         Replaces the first convolutional layer of the backbone to accept a different number of input channels."""
