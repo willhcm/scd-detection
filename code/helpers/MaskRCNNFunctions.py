@@ -15,17 +15,17 @@ from torchvision.ops import box_iou
 # Staged Mask R-CNN learning rates, increased 10x from the previous schedule.
 STAGE_LRS = {
     1: {
-        "rpn": 5e-3,
-        "roi_heads": 5e-3,
-        "film": 5e-3,
+        "rpn": 1e-3,
+        "roi_heads":1e-3,
+        "film": 1e-3,
         "fpn": 0.0,
         "layer4": 0.0,
         "layer3": 0.0,
     },
     2: {
-        "rpn": 1e-3,
-        "roi_heads": 1e-3,
-        "film": 1e-3,
+        "rpn": 5e-4,
+        "roi_heads": 5e-4,
+        "film": 5e-4,
         "fpn": 1e-4,
         "layer4": 0.0,
         "layer3": 0.0,
