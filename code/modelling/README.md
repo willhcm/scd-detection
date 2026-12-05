@@ -33,3 +33,32 @@ By default, detector training unfreezes the full model and applies one
 `scripts/train.py` to initialize the ResNet-50 Mask R-CNN with TorchVision
 weights and use the staged learning-rate schedule instead. Supplying only
 `--pretrained_encoder` does not enable staged training.
+
+## Vision Transformer MAE
+
+The ViT experiment uses the existing four-band DEM crop, augmentation,
+normalization, random-split, and LORO training/evaluation paths. Stage one
+pretrains a small ViT encoder with masked-patch reconstruction; stage two loads
+that encoder into the ViT-backed Mask R-CNN. The detector stores object F1,
+pixel F1/IoU, and box IoU metrics alongside the existing training metrics.
+
+```bash
+python scripts/pretrain_vit.py \
+  --raster_root /path/to/unlabeled/dems \
+  --labeled_root /path/to/labeled/tiles \
+  --output results/pretraining/vit_mae_encoder.pt
+
+python scripts/train.py \
+  --root /path/to/labeled/tiles \
+  --random_split \
+  --backbone_name vit \
+  --pretrained_encoder results/pretraining/vit_mae_encoder.pt \
+  --run vit_mae_random
+```
+
+Replace `--random_split` with `--LORO_CV --folded_out_regions <regions...>`
+to use the existing leave-one-region-out workflow. The ViT MAE checkpoint
+contains the encoder state dict; its normalization statistics and pretraining
+metrics are saved in adjacent files. If changing `pretrain_vit.py`'s ViT
+architecture options, pass the matching `--vit_patch_size`, `--vit_embed_dim`,
+`--vit_depth`, and `--vit_num_heads` values to `scripts/train.py`.

@@ -20,6 +20,7 @@ from scipy.ndimage import label, find_objects
 import cv2
 from tqdm.auto import tqdm
 from modelling.helpers import calculate_hillshade
+from modelling.ViT import ViTBackboneBody, ViTEncoder
 
 _BANDS_TO_LOAD = ['DEM', 'DEM_SLOPE', 'RR', 'LAPLACE']
 
@@ -119,6 +120,37 @@ class ConvNeXtV2FPN(nn.Module):
         return self.fpn(features)
 
 
+class ViTFPN(nn.Module):
+    def __init__(
+        self,
+        in_channels=4,
+        out_channels=256,
+        patch_size=16,
+        embed_dim=192,
+        depth=12,
+        num_heads=3,
+    ):
+        super().__init__()
+        self.body = ViTBackboneBody(
+            ViTEncoder(
+                in_channels=in_channels,
+                patch_size=patch_size,
+                embed_dim=embed_dim,
+                depth=depth,
+                num_heads=num_heads,
+            )
+        )
+        self.fpn = FeaturePyramidNetwork(
+            [self.body.encoder.embed_dim] * 4,
+            out_channels,
+            extra_blocks=LastLevelMaxPool(),
+        )
+        self.out_channels = out_channels
+
+    def forward(self, x):
+        return self.fpn(self.body(x))
+
+
 class MaskRCNN(nn.Module):
     """
     Wrapper around torchvision's Mask R-CNN model.
@@ -130,11 +162,15 @@ class MaskRCNN(nn.Module):
         num_classes=2,
         pretrained=False,
         loss_weights=None,
-        backbone_name="resnet50"):
+        backbone_name="resnet50",
+        vit_patch_size=16,
+        vit_embed_dim=192,
+        vit_depth=12,
+        vit_num_heads=3):
 
         super().__init__()
 
-        if backbone_name not in {"resnet50", "convnextv2_tiny"}:
+        if backbone_name not in {"resnet50", "convnextv2_tiny", "vit"}:
             raise ValueError(f"Unsupported Mask R-CNN backbone: {backbone_name}")
         if pretrained and backbone_name != "resnet50":
             raise ValueError(
@@ -155,6 +191,16 @@ class MaskRCNN(nn.Module):
         if backbone_name == "convnextv2_tiny":
             self.model.backbone = FiLMBackbone(
                 ConvNeXtV2FPN(in_channels=self.in_channels)
+            )
+        elif backbone_name == "vit":
+            self.model.backbone = FiLMBackbone(
+                ViTFPN(
+                    in_channels=self.in_channels,
+                    patch_size=vit_patch_size,
+                    embed_dim=vit_embed_dim,
+                    depth=vit_depth,
+                    num_heads=vit_num_heads,
+                )
             )
         else:
             self._replace_input_conv(self.in_channels)
@@ -178,6 +224,17 @@ class MaskRCNN(nn.Module):
                 "layer2": (body.stages_1,),
                 "layer3": (body.stages_2,),
                 "layer4": (body.stages_3,),
+            }
+        if self.backbone_name == "vit":
+            encoder = body.encoder
+            blocks = list(encoder.blocks)
+            quarter = max(1, len(blocks) // 4)
+            return {
+                "conv1": (encoder.patch_embed,),
+                "layer1": tuple(blocks[:quarter]),
+                "layer2": tuple(blocks[quarter:2 * quarter]),
+                "layer3": tuple(blocks[2 * quarter:3 * quarter]),
+                "layer4": (*blocks[3 * quarter:], encoder.norm),
             }
         return {
             "conv1": (body.conv1,),
@@ -205,6 +262,9 @@ class MaskRCNN(nn.Module):
 
         for parameter in self.model.backbone.film.parameters():
             parameter.requires_grad = True
+        if self.backbone_name == "vit":
+            for parameter in self.model.backbone.body.levels.parameters():
+                parameter.requires_grad = True
 
         # Heads always train.
         for parameter in self.model.rpn.parameters():

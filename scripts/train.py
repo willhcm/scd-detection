@@ -16,6 +16,10 @@ def main(
     run=None,
     pretrained_encoder=None,
     backbone_name="resnet50",
+    vit_patch_size=16,
+    vit_embed_dim=192,
+    vit_depth=12,
+    vit_num_heads=3,
     LORO_CV=False,
     random_split=False,
     device="cuda" if torch.cuda.is_available() else "cpu", 
@@ -51,7 +55,7 @@ def main(
         Initialize the ResNet-50 Mask R-CNN with TorchVision pretrained weights.
         Enables staged learning rates; scratch training uses end-to-end cosine decay.
     backbone_name : str, optional
-        Detector backbone, either ``"resnet50"`` or ``"convnextv2_tiny"``.
+        Detector backbone: ``"resnet50"``, ``"convnextv2_tiny"``, or ``"vit"``.
     workers : int, optional
         Number of DataLoader worker processes.
 
@@ -74,6 +78,10 @@ def main(
         pretrained_encoder=pretrained_encoder,
         backbone_name=backbone_name,
         pretrained=pretrained,
+        vit_patch_size=vit_patch_size,
+        vit_embed_dim=vit_embed_dim,
+        vit_depth=vit_depth,
+        vit_num_heads=vit_num_heads,
     )
     out_path = REPO_ROOT / "results" / "training" / run
     out_path.mkdir(parents=True, exist_ok=True)
@@ -120,15 +128,20 @@ if __name__ == "__main__":
         default=None,
         help=(
             "Encoder state dict from a compatible pretraining run, such as "
-            "scripts/pretrain_mae.py for ConvNeXt V2."
+            "scripts/pretrain_mae.py for ConvNeXt V2 or "
+            "scripts/pretrain_vit.py for ViT."
         ),
     )
     parser.add_argument(
         "--backbone_name",
-        choices=("resnet50", "convnextv2_tiny"),
+        choices=("resnet50", "convnextv2_tiny", "vit"),
         default="resnet50",
-        help="Mask R-CNN feature extractor.",
+        help="Mask R-CNN feature extractor: ResNet-50, ConvNeXt V2 Tiny, or ViT.",
     )
+    parser.add_argument("--vit_patch_size", type=int, default=16)
+    parser.add_argument("--vit_embed_dim", type=int, default=192)
+    parser.add_argument("--vit_depth", type=int, default=12)
+    parser.add_argument("--vit_num_heads", type=int, default=3)
     parser.add_argument(
         "--pretrained",
         action="store_true",

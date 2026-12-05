@@ -49,6 +49,10 @@ class Trainer():
         pretrained_encoder=None,
         backbone_name="resnet50",
         pretrained=False,
+        vit_patch_size=16,
+        vit_embed_dim=192,
+        vit_depth=12,
+        vit_num_heads=3,
     ):
         """Create a trainer and connect it to a dataset wrapper.
 
@@ -69,6 +73,10 @@ class Trainer():
         self.pretrained_encoder = pretrained_encoder
         self.backbone_name = backbone_name
         self.pretrained = pretrained
+        self.vit_patch_size = vit_patch_size
+        self.vit_embed_dim = vit_embed_dim
+        self.vit_depth = vit_depth
+        self.vit_num_heads = vit_num_heads
         self.set_seed(42)
 
     @staticmethod
@@ -136,6 +144,10 @@ class Trainer():
         model = MaskRCNN(
             backbone_name=self.backbone_name,
             pretrained=self.pretrained,
+            vit_patch_size=self.vit_patch_size,
+            vit_embed_dim=self.vit_embed_dim,
+            vit_depth=self.vit_depth,
+            vit_num_heads=self.vit_num_heads,
         )
         if self.pretrained_encoder:
             encoder_path = Path(self.pretrained_encoder)
@@ -150,6 +162,11 @@ class Trainer():
             )
             if self.backbone_name == "convnextv2_tiny":
                 model.model.backbone.body.load_state_dict(
+                    encoder_state,
+                    strict=True,
+                )
+            elif self.backbone_name == "vit":
+                model.model.backbone.body.encoder.load_state_dict(
                     encoder_state,
                     strict=True,
                 )
@@ -174,6 +191,10 @@ class Trainer():
         val_recalls = []
         val_f1s = []
         val_ious = []
+        pixel_precisions = []
+        pixel_recalls = []
+        pixel_f1s = []
+        old_f1s = []
         bbox_ious = []
         patience = 20
         bad_epochs = 0
@@ -296,6 +317,10 @@ class Trainer():
             val_recalls.append(recall)
             val_f1s.append(val_f1)
             val_ious.append(val_iou)
+            pixel_precisions.append(p_precision)
+            pixel_recalls.append(p_recall)
+            pixel_f1s.append(p_f1)
+            old_f1s.append(old_f1)
             bbox_ious.append(bbox_iou)
 
             print(
@@ -340,6 +365,10 @@ class Trainer():
                    'val_recalls': val_recalls,
                    'val_precisions': val_precisions,
                    'val_ious': val_ious,
+                   'pixel_precisions': pixel_precisions,
+                   'pixel_recalls': pixel_recalls,
+                   'pixel_f1s': pixel_f1s,
+                   'old_f1s': old_f1s,
                    'val_f1s': val_f1s,
                    'bbox_ious': bbox_ious}
 
