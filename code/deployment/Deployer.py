@@ -80,7 +80,9 @@ class Deployer:
         self.model = ModelWrapper(
             model_state_dict['model_state_dict'],
             self.cfg.score_threshold,
-            self.cfg.mask_threshold)
+            self.cfg.mask_threshold,
+            model_state_dict.get("backbone_name", "resnet50"),
+        )
 
         self.veto_model = None
         if self.cfg.to_veto:

@@ -27,6 +27,7 @@ dependencies:
   - torchvision
   - pip
   - pip:
+      - timm>=1.0.30,<2.0
       - scienceplots
       - opencv-python-headless
       - optuna

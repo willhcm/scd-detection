@@ -42,7 +42,14 @@ class Trainer():
     checkpoint and metric format stays consistent across training strategies.
     """
 
-    def __init__(self, root, device, pretrained_encoder=None):
+    def __init__(
+        self,
+        root,
+        device,
+        pretrained_encoder=None,
+        backbone_name="resnet50",
+        pretrained=False,
+    ):
         """Create a trainer and connect it to a dataset wrapper.
 
         Parameters
@@ -52,11 +59,16 @@ class Trainer():
         device : str
             Device label retained by the trainer for reporting; model tensors
             are moved to the available CUDA device when training starts.
+        pretrained : bool, default=False
+            Initialize the ResNet-50 Mask R-CNN from TorchVision weights and
+            use staged learning rates instead of scratch-training schedule.
         """
         self.root = root
         self.dset = DatasetWrapper(root)
         self.device = device
         self.pretrained_encoder = pretrained_encoder
+        self.backbone_name = backbone_name
+        self.pretrained = pretrained
         self.set_seed(42)
 
     @staticmethod
@@ -121,7 +133,10 @@ class Trainer():
         train_loader.dataset.record_stats = False
         train_loader.dataset.return_diagnostics = True
         val_loader.dataset.record_stats = False
-        model = MaskRCNN()
+        model = MaskRCNN(
+            backbone_name=self.backbone_name,
+            pretrained=self.pretrained,
+        )
         if self.pretrained_encoder:
             encoder_path = Path(self.pretrained_encoder)
             if not encoder_path.is_file():
@@ -133,7 +148,16 @@ class Trainer():
                 map_location="cpu",
                 weights_only=True,
             )
-            model.model.backbone.load_state_dict(encoder_state, strict=True)
+            if self.backbone_name == "convnextv2_tiny":
+                model.model.backbone.body.load_state_dict(
+                    encoder_state,
+                    strict=True,
+                )
+            else:
+                model.model.backbone.load_state_dict(
+                    encoder_state,
+                    strict=True,
+                )
             print(f"Loaded pretrained backbone from {encoder_path}")
 
         print(f"Training on {len(train_loader.dataset)} samples, validating on {len(val_loader.dataset)} samples.")
@@ -151,10 +175,6 @@ class Trainer():
         val_f1s = []
         val_ious = []
         bbox_ious = []
-        current_stage = 1
-        stage_start = {1: 0, 2: 35, 3: 60, 4: 80, 5: 100}
-        stage_end = {1: 35, 2: 60, 3: 80, 4: 100, 5: epochs}
-
         patience = 20
         bad_epochs = 0
         best_loss = float("inf")
@@ -164,29 +184,43 @@ class Trainer():
         object_sizes = []
         real_object_diameters = []
 
-        optimizer = build_staged_optimizer(model, weight_decay=1e-4)
-
-        apply_training_stage(model, optimizer, current_stage)
+        if model.pretrained:
+            current_stage = 1
+            stage_start = {1: 0, 2: 35, 3: 60, 4: 80, 5: 100}
+            stage_end = {1: 35, 2: 60, 3: 80, 4: 100, 5: epochs}
+            optimizer = build_staged_optimizer(model, weight_decay=1e-4)
+            apply_training_stage(model, optimizer, current_stage)
+            scheduler = None
+        else:
+            model.set_training_stage(stage=5)
+            optimizer = torch.optim.AdamW(
+                model.parameters(),
+                lr=1e-3,
+                weight_decay=1e-4,
+            )
+            scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
+                optimizer,
+                T_max=epochs,
+                eta_min=1e-7,
+            )
 
         for epoch in range(epochs):
-                
-            if epoch == 35:
-                current_stage = 2
-                apply_training_stage(model, optimizer, current_stage)
+            if model.pretrained:
+                if epoch == 35:
+                    current_stage = 2
+                    apply_training_stage(model, optimizer, current_stage)
+                elif epoch == 60:
+                    current_stage = 3
+                    apply_training_stage(model, optimizer, current_stage)
+                elif epoch == 80:
+                    current_stage = 4
+                    apply_training_stage(model, optimizer, current_stage)
+                elif epoch == 100:
+                    current_stage = 5
+                    apply_training_stage(model, optimizer, current_stage)
 
-            elif epoch == 60:
-                current_stage = 3
-                apply_training_stage(model, optimizer, current_stage)
-
-            elif epoch == 80:
-                current_stage = 4
-                apply_training_stage(model, optimizer, current_stage)
-
-            elif epoch == 100:
-                current_stage = 5
-                apply_training_stage(model, optimizer, current_stage)
-
-            s, e = stage_start[current_stage], stage_end[current_stage]
+                stage_begin = stage_start[current_stage]
+                stage_finish = stage_end[current_stage]
 
             model.train()
             train_loss = 0.0
@@ -194,8 +228,11 @@ class Trainer():
             pbar = tqdm(train_loader, desc=f"Epoch {epoch+1}/{epochs}")
 
             for i, (images, targets) in enumerate(pbar):
-                frac = (epoch - s + i / len(train_loader)) / (e - s)
-                set_stage_progress(optimizer, current_stage, frac)
+                if model.pretrained:
+                    frac = (
+                        epoch - stage_begin + i / len(train_loader)
+                    ) / (stage_finish - stage_begin)
+                    set_stage_progress(optimizer, current_stage, frac)
                 non_blocking = device.type == "cuda"
                 # Save one epoch of diagnostics instead of growing them every epoch.
                 if epoch == 0:
@@ -274,6 +311,9 @@ class Trainer():
                 f"Pixel R: {p_recall:.4f} | "
                 f"Pixel F1: {p_f1:.4f} | "
                 f"Old F1: {old_f1:.4f} | ")
+
+            if scheduler is not None:
+                scheduler.step()
 
             if _val_loss < best_loss:
                 best_loss = _val_loss
@@ -374,7 +414,8 @@ class Trainer():
         """Save detector weights with normalization metadata for deployment."""
         out = {'model_state_dict': state, 
                'norm_stats': self.dset.normalization_stats,
-               'folded_out_region': folded_out_region}
+               'folded_out_region': folded_out_region,
+               'backbone_name': self.backbone_name}
 
         torch.save(out, out_path / f"MaskRCNN.pt")
 

@@ -1,5 +1,6 @@
 from pathlib import Path
 import sys
+from collections import OrderedDict
 
 from matplotlib import image
 
@@ -10,6 +11,7 @@ from torchvision.models.detection import maskrcnn_resnet50_fpn
 import torch.nn as nn
 from torchvision.models.detection.faster_rcnn import FastRCNNPredictor
 from torchvision.models.detection.mask_rcnn import MaskRCNNPredictor
+from torchvision.ops.feature_pyramid_network import FeaturePyramidNetwork, LastLevelMaxPool
 import torch
 from torch.utils.data import Dataset
 import random
@@ -69,7 +71,12 @@ class FiLMBackbone(nn.Module):
         self._cond = cond
 
     def forward(self, x):
-        feats = self.fpn(self.body(x))
+        feats = self.body(x)
+        if isinstance(feats, (list, tuple)):
+            feats = OrderedDict(
+                (str(index), feature) for index, feature in enumerate(feats)
+            )
+        feats = self.fpn(feats)
 
         if self._cond is None:
             return feats
@@ -79,6 +86,38 @@ class FiLMBackbone(nn.Module):
         beta = beta[:, :, None, None]
 
         return {k: v * (1 + gamma) + beta for k, v in feats.items()}
+
+
+def create_convnextv2_tiny_encoder(in_channels=4):
+    import timm
+
+    return timm.create_model(
+        "convnextv2_tiny",
+        pretrained=False,
+        in_chans=in_channels,
+        features_only=True,
+        out_indices=(0, 1, 2, 3),
+    )
+
+
+class ConvNeXtV2FPN(nn.Module):
+    def __init__(self, in_channels=4, out_channels=256):
+        super().__init__()
+        self.body = create_convnextv2_tiny_encoder(in_channels)
+        self.fpn = FeaturePyramidNetwork(
+            self.body.feature_info.channels(),
+            out_channels,
+            extra_blocks=LastLevelMaxPool(),
+        )
+        self.out_channels = out_channels
+
+    def forward(self, x):
+        features = self.body(x)
+        features = OrderedDict(
+            (str(index), feature) for index, feature in enumerate(features)
+        )
+        return self.fpn(features)
+
 
 class MaskRCNN(nn.Module):
     """
@@ -90,9 +129,17 @@ class MaskRCNN(nn.Module):
         self,
         num_classes=2,
         pretrained=False,
-        loss_weights = None):
+        loss_weights=None,
+        backbone_name="resnet50"):
 
         super().__init__()
+
+        if backbone_name not in {"resnet50", "convnextv2_tiny"}:
+            raise ValueError(f"Unsupported Mask R-CNN backbone: {backbone_name}")
+        if pretrained and backbone_name != "resnet50":
+            raise ValueError(
+                "TorchVision detection weights are only supported with the ResNet-50 backbone."
+            )
 
         # changed proposal thresholds 
         weights = "DEFAULT" if pretrained else None
@@ -101,21 +148,44 @@ class MaskRCNN(nn.Module):
             weights_backbone="DEFAULT" if pretrained else None)
 
         self.in_channels = 4
+        self.backbone_name = backbone_name
 
         self.pretrained = pretrained
  
-        self._replace_input_conv(self.in_channels)
+        if backbone_name == "convnextv2_tiny":
+            self.model.backbone = FiLMBackbone(
+                ConvNeXtV2FPN(in_channels=self.in_channels)
+            )
+        else:
+            self._replace_input_conv(self.in_channels)
+            self.model.backbone = FiLMBackbone(self.model.backbone)
+
         self.model.transform.image_mean = [0.0] * self.in_channels
         self.model.transform.image_std = [1.0] * self.in_channels
         self._replace_heads(num_classes)
 
-        # add FiLM conditioning to backbone to encode resolution
-        self.model.backbone = FiLMBackbone(self.model.backbone)
- 
         # multiplies each named loss the model returns
         self.loss_weights = loss_weights or {}
 
         self.set_training_stage(stage=1)
+
+    def backbone_stage_modules(self):
+        body = self.model.backbone.body
+        if self.backbone_name == "convnextv2_tiny":
+            return {
+                "conv1": (body.stem_0, body.stem_1),
+                "layer1": (body.stages_0,),
+                "layer2": (body.stages_1,),
+                "layer3": (body.stages_2,),
+                "layer4": (body.stages_3,),
+            }
+        return {
+            "conv1": (body.conv1,),
+            "layer1": (body.layer1,),
+            "layer2": (body.layer2,),
+            "layer3": (body.layer3,),
+            "layer4": (body.layer4,),
+        }
 
     def set_training_stage(self, stage):
         """
@@ -148,24 +218,18 @@ class MaskRCNN(nn.Module):
             for parameter in self.model.backbone.fpn.parameters():
                 parameter.requires_grad = True
 
+        unfreeze = []
         if stage >= 3:
-            # Adapt highest-level ResNet features.
-            for parameter in self.model.backbone.body.layer4.parameters():
-                parameter.requires_grad = True
-
+            unfreeze.append("layer4")
         if stage >= 4:
-            for parameter in self.model.backbone.body.layer3.parameters():
-                parameter.requires_grad = True
-
+            unfreeze.append("layer3")
         if stage > 4:
-            for parameter in self.model.backbone.body.layer2.parameters():
-                parameter.requires_grad = True
-
-            for parameter in self.model.backbone.body.layer1.parameters():
-                parameter.requires_grad = True
-
-            for parameter in self.model.backbone.body.conv1.parameters():
-                parameter.requires_grad = True
+            unfreeze.extend(("layer2", "layer1", "conv1"))
+        stage_modules = self.backbone_stage_modules()
+        for name in unfreeze:
+            for module in stage_modules[name]:
+                for parameter in module.parameters():
+                    parameter.requires_grad = True
 
     def _replace_input_conv(self, in_channels):
         """

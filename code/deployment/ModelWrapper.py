@@ -10,9 +10,15 @@ class ModelWrapper:
     A wrapper class for the Mask R-CNN model used for prediction.
     """
 
-    def __init__(self, model_dict, score_threshold=0.60, mask_threshold=0.40):
+    def __init__(
+        self,
+        model_dict,
+        score_threshold=0.60,
+        mask_threshold=0.40,
+        backbone_name="resnet50",
+    ):
 
-        self.model = MaskRCNN()
+        self.model = MaskRCNN(backbone_name=backbone_name)
         self.model.load_state_dict(model_dict)
         self.score_threshold = score_threshold
         self.mask_threshold = mask_threshold

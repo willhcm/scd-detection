@@ -21,6 +21,9 @@ STAGE_LRS = {
         "fpn": 0.0,
         "layer4": 0.0,
         "layer3": 0.0,
+        "layer2": 0.0,
+        "layer1": 0.0,
+        "conv1": 0.0,
     },
     2: {
         "rpn": 5e-4,
@@ -29,6 +32,9 @@ STAGE_LRS = {
         "fpn": 1e-4,
         "layer4": 0.0,
         "layer3": 0.0,
+        "layer2": 0.0,
+        "layer1": 0.0,
+        "conv1": 0.0,
     },
     3: {
         "rpn": 1e-4,
@@ -37,6 +43,9 @@ STAGE_LRS = {
         "fpn": 1e-5,
         "layer4": 1e-4,
         "layer3": 0.0,
+        "layer2": 0.0,
+        "layer1": 0.0,
+        "conv1": 0.0,
     },
     4: {
         "rpn": 1e-5,
@@ -45,6 +54,9 @@ STAGE_LRS = {
         "fpn": 1e-6,
         "layer4": 1e-5,
         "layer3": 1e-5,
+        "layer2": 0.0,
+        "layer1": 0.0,
+        "conv1": 0.0,
     },
 
     5: {
@@ -203,6 +215,7 @@ def build_staged_optimizer(model, weight_decay=1e-4):
     Builds an AdamW optimizer with different learning rates for different parts of the Mask R-CNN model.
     This allows for staged training where different components of the model can be fine-tuned at different learning rates.
     """
+    stage_modules = model.backbone_stage_modules()
     return torch.optim.AdamW(
         [
             {
@@ -227,12 +240,47 @@ def build_staged_optimizer(model, weight_decay=1e-4):
             },
             {
                 "name": "layer4",
-                "params": model.model.backbone.body.layer4.parameters(),
+                "params": [
+                    parameter
+                    for module in stage_modules["layer4"]
+                    for parameter in module.parameters()
+                ],
                 "lr": 0.0,
             },
             {
                 "name": "layer3",
-                "params": model.model.backbone.body.layer3.parameters(),
+                "params": [
+                    parameter
+                    for module in stage_modules["layer3"]
+                    for parameter in module.parameters()
+                ],
+                "lr": 0.0,
+            },
+            {
+                "name": "layer2",
+                "params": [
+                    parameter
+                    for module in stage_modules["layer2"]
+                    for parameter in module.parameters()
+                ],
+                "lr": 0.0,
+            },
+            {
+                "name": "layer1",
+                "params": [
+                    parameter
+                    for module in stage_modules["layer1"]
+                    for parameter in module.parameters()
+                ],
+                "lr": 0.0,
+            },
+            {
+                "name": "conv1",
+                "params": [
+                    parameter
+                    for module in stage_modules["conv1"]
+                    for parameter in module.parameters()
+                ],
                 "lr": 0.0,
             },
         ],

@@ -15,11 +15,13 @@ def main(
     batch_size=8,
     run=None,
     pretrained_encoder=None,
+    backbone_name="resnet50",
     LORO_CV=False,
     random_split=False,
     device="cuda" if torch.cuda.is_available() else "cpu", 
     test_size=0.2,
-    workers=4):
+    workers=4,
+    pretrained=False):
 
     """Train an SCD detection MaskRCNN using the selected training strategy.
 
@@ -45,6 +47,11 @@ def main(
         Model type to train, such as ``"MaskRCNN"`` or ``"UNET"``.
     pretrained_encoder : str, optional
         Path to a pretrained encoder state dictionary for the Mask R-CNN backbone.
+    pretrained : bool, optional
+        Initialize the ResNet-50 Mask R-CNN with TorchVision pretrained weights.
+        Enables staged learning rates; scratch training uses end-to-end cosine decay.
+    backbone_name : str, optional
+        Detector backbone, either ``"resnet50"`` or ``"convnextv2_tiny"``.
     workers : int, optional
         Number of DataLoader worker processes.
 
@@ -61,7 +68,13 @@ def main(
     """
 
     folded_out_regions = [] if folded_out_regions is None else folded_out_regions
-    trainer = Trainer(root, device=device, pretrained_encoder=pretrained_encoder)
+    trainer = Trainer(
+        root,
+        device=device,
+        pretrained_encoder=pretrained_encoder,
+        backbone_name=backbone_name,
+        pretrained=pretrained,
+    )
     out_path = REPO_ROOT / "results" / "training" / run
     out_path.mkdir(parents=True, exist_ok=True)
 
@@ -101,7 +114,29 @@ if __name__ == "__main__":
     parser.add_argument("--batch_size", type=int, default=8, help="Batch size for training.")
     parser.add_argument("--workers", type=int, default=4, help="DataLoader worker processes.")
     parser.add_argument("--run", type=str, default=None, help="Name of the run to save the best model and training metrics.")
-    parser.add_argument("--pretrained_encoder", type=str, default=None, help="Pretrained Mask R-CNN backbone state dict produced by scripts/pretrain.py.")
+    parser.add_argument(
+        "--pretrained_encoder",
+        type=str,
+        default=None,
+        help=(
+            "Encoder state dict from a compatible pretraining run, such as "
+            "scripts/pretrain_mae.py for ConvNeXt V2."
+        ),
+    )
+    parser.add_argument(
+        "--backbone_name",
+        choices=("resnet50", "convnextv2_tiny"),
+        default="resnet50",
+        help="Mask R-CNN feature extractor.",
+    )
+    parser.add_argument(
+        "--pretrained",
+        action="store_true",
+        help=(
+            "Initialize Mask R-CNN with TorchVision pretrained weights and "
+            "use the staged learning-rate schedule (ResNet-50 only)."
+        ),
+    )
     parser.add_argument("--LORO_CV", action="store_true", help="Perform Leave-One-Region-Out Cross-Validation.")
     parser.add_argument("--random_split", action="store_true", help="Perform random split training instead of LORO-CV.")
     parser.add_argument("--device", type=str, default="cuda" if torch.cuda.is_available() else "cpu", help="Device to run the model on (e.g., 'cuda' or 'cpu').")

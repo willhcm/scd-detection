@@ -1,3 +1,35 @@
 # Modelling
 
-This directory contains code for the two models (Mask R-CNN, Veto Classifier), associated helper functions and training functions. Previous plotting functions are redundant are can be found in code/depreciated/
+This directory contains the Mask R-CNN and veto classifier models, associated
+helper functions, and training functions.
+
+## ConvNeXt V2 Tiny FCMAE
+
+The detector can use either its default ResNet-50 backbone or a four-channel
+ConvNeXt V2 Tiny backbone. The dense FCMAE-style pretrainer saves an encoder
+state dictionary that loads strictly into the ConvNeXt detector backbone:
+
+```bash
+python scripts/pretrain_mae.py \
+  --raster_root /path/to/unlabeled/dems \
+  --labeled_root /path/to/labeled/tiles \
+  --output results/pretraining/convnextv2_tiny_fcmae_encoder.pt
+
+python scripts/train.py \
+  --root /path/to/labeled/tiles \
+  --random_split \
+  --backbone_name convnextv2_tiny \
+  --pretrained_encoder results/pretraining/convnextv2_tiny_fcmae_encoder.pt \
+  --run convnextv2_fcmae
+```
+
+The pretrainer uses the existing DEM crop, augmentation, and normalization
+pipeline. Its normalization statistics are saved alongside the encoder
+checkpoint. This is a dense masked-reconstruction experiment; it does not use
+the original sparse-convolution FCMAE implementation.
+
+By default, detector training unfreezes the full model and applies one
+`1e-3` learning rate with cosine annealing. Pass `--pretrained` to
+`scripts/train.py` to initialize the ResNet-50 Mask R-CNN with TorchVision
+weights and use the staged learning-rate schedule instead. Supplying only
+`--pretrained_encoder` does not enable staged training.
