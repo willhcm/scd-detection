@@ -77,7 +77,7 @@ class Trainer():
         exclude_region=None,
         test_size=0.2,
         num_workers=4):
-        
+
         """Train and validate one detector split.
 
         ``DatasetWrapper.get_loaders`` determines whether this is a geographic
@@ -152,8 +152,8 @@ class Trainer():
         val_ious = []
         bbox_ious = []
         current_stage = 1
-        stage_start = {1: 0, 2: 50, 3: 90, 4: 110, 5: 130}
-        stage_end = {1: 50, 2: 90, 3: 110, 4: 130, 5: epochs}
+        stage_start = {1: 0, 2: 35, 3: 60, 4: 80, 5: 100}
+        stage_end = {1: 35, 2: 60, 3: 80, 4: 100, 5: epochs}
 
         patience = 20
         bad_epochs = 0
@@ -170,19 +170,19 @@ class Trainer():
 
         for epoch in range(epochs):
                 
-            if epoch == 50:
+            if epoch == 35:
                 current_stage = 2
                 apply_training_stage(model, optimizer, current_stage)
 
-            elif epoch == 70:
+            elif epoch == 60:
                 current_stage = 3
                 apply_training_stage(model, optimizer, current_stage)
 
-            elif epoch == 90:
+            elif epoch == 80:
                 current_stage = 4
                 apply_training_stage(model, optimizer, current_stage)
 
-            elif epoch == 110:
+            elif epoch == 100:
                 current_stage = 5
                 apply_training_stage(model, optimizer, current_stage)
 

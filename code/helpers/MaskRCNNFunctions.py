@@ -12,51 +12,51 @@ from torchvision.ops import box_iou
 # maskRCNN evaluation metrics (IoU, F1 etc and definition of a 'matched object')
 # training functionality (specifically fine-tuning and incremental unfreezing in rcnn_train.)
 
-## Displayed in Table 1 of the report.
+# Staged Mask R-CNN learning rates, increased 10x from the previous schedule.
 STAGE_LRS = {
     1: {
-        "rpn": 5e-4,
-        "roi_heads": 5e-4,
-        "film": 5e-4,
+        "rpn": 5e-3,
+        "roi_heads": 5e-3,
+        "film": 5e-3,
         "fpn": 0.0,
         "layer4": 0.0,
         "layer3": 0.0,
     },
     2: {
-        "rpn": 1e-4,
-        "roi_heads": 1e-4,
-        "film": 1e-4,
-        "fpn": 1e-5,
+        "rpn": 1e-3,
+        "roi_heads": 1e-3,
+        "film": 1e-3,
+        "fpn": 1e-4,
         "layer4": 0.0,
         "layer3": 0.0,
     },
     3: {
+        "rpn": 1e-4,
+        "roi_heads": 1e-4,
+        "film": 1e-4,
+        "fpn": 1e-5,
+        "layer4": 1e-4,
+        "layer3": 0.0,
+    },
+    4: {
         "rpn": 1e-5,
         "roi_heads": 1e-5,
         "film": 1e-5,
         "fpn": 1e-6,
         "layer4": 1e-5,
-        "layer3": 0.0,
-    },
-    4: {
-        "rpn": 1e-6,
-        "roi_heads": 1e-6,
-        "film": 1e-6,
-        "fpn": 1e-7,
-        "layer4": 1e-6,
-        "layer3": 1e-6,
+        "layer3": 1e-5,
     },
 
     5: {
-        "rpn": 1e-6,
-        "roi_heads": 1e-6,
-        "film": 1e-6,
-        "fpn": 1e-7,
-        "layer4": 1e-6,
-        "layer3": 1e-6,
-        "layer2": 1e-6,
-        "layer1": 1e-6,
-        "conv1": 1e-6,
+        "rpn": 1e-5,
+        "roi_heads": 1e-5,
+        "film": 1e-5,
+        "fpn": 1e-6,
+        "layer4": 1e-5,
+        "layer3": 1e-5,
+        "layer2": 1e-5,
+        "layer1": 1e-5,
+        "conv1": 1e-5,
     }
 }
 
