@@ -71,12 +71,14 @@ def build_pretraining_loaders(args, output):
             norm_stats=norm_stats,
             augment=not args.no_augment,
             split="train",
+            sample=sample
         )
         val_dataset = DEMPretrainDataset(
             root=args.prepared_root,
             norm_stats=norm_stats,
             augment=False,
             split="val",
+            sample=sample
         )
 
         if sample:
@@ -108,6 +110,7 @@ def build_pretraining_loaders(args, output):
             length=args.length,
             scale_range=(args.scale_min, args.scale_max),
             max_nodata=args.max_nodata,
+            sample=False,
             augment=not args.no_augment,
         )
         val_dataset = DEMPretrainDataset(
@@ -117,6 +120,7 @@ def build_pretraining_loaders(args, output):
             length=val_length,
             scale_range=(args.scale_min, args.scale_max),
             max_nodata=args.max_nodata,
+            sample=False,
             augment=False,
         )
         train_sampler = None

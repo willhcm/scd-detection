@@ -442,7 +442,9 @@ class DEMPretrainDataset(MaskRCNNDataset):
         augment=True,
         raster_paths=None,
         split=None,
-    ):
+        sample=False):
+
+        self.sample = sample
         self.crop = crop
         self.length = length
         self.scale_range = scale_range
@@ -453,16 +455,18 @@ class DEMPretrainDataset(MaskRCNNDataset):
         self.metadata = []
         if self.prepared_mode:
             paths = prepared_tile_paths(root, split=split)
-            for path in paths:
-                with np.load(path, allow_pickle=False) as archive:
-                    resolution, region, tile_split = _prepared_tile_metadata(archive)
-                self.metadata.append(
-                    {
-                        "region": region,
-                        "resolution": round(resolution, 6),
-                        "split": tile_split,
-                    }
-                )
+
+            if sample:
+                for path in paths:
+                    with np.load(path, allow_pickle=False) as archive:
+                        resolution, region, tile_split = _prepared_tile_metadata(archive)
+                    self.metadata.append(
+                        {
+                            "region": region,
+                            "resolution": round(resolution, 6),
+                            "split": tile_split,
+                        }
+                    )
             if norm_stats is None:
                 norm_stats = compute_pretrain_norm_stats(paths)
             super().__init__(paths, norm_stats, augment=augment)
