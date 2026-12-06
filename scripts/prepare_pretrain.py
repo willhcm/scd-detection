@@ -1,5 +1,8 @@
 import argparse
 import sys
+import threading
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from functools import partial
 from itertools import product
 from pathlib import Path
 
@@ -16,6 +19,17 @@ from helpers.DEMFeatures import derive_dem_bands
 
 PAD = 48
 
+_local = threading.local()
+
+
+def get_src(path):
+    cur = getattr(_local, "cur", None)
+    if cur is None or cur[0] != path:
+        if cur is not None:
+            cur[1].close()
+        _local.cur = (path, rasterio.open(path))
+    return _local.cur[1]
+
 
 def read_tile(src, col, row, foot, full, scale):
     win = Window(col, row, foot, foot)
@@ -25,16 +39,43 @@ def read_tile(src, col, row, foot, full, scale):
     return arr.astype("float32").filled(np.nan)
 
 
+def process_tile(job, path, scale, res, foot, full, tile_size, sigma_px, out_dir):
+    split, c, r = job
+    src = get_src(path)
+
+    tile = read_tile(src, c, r, foot, full, scale)
+    if np.isnan(tile).any():
+        return False
+
+    bands = derive_dem_bands(tile, sigma_px=sigma_px)
+    out = bands[:, PAD:-PAD, PAD:-PAD]
+
+    name = f"{Path(path).stem}_x{scale:g}_{int(c)}_{int(r)}.npz"
+    inner = Window(c + PAD * scale, r + PAD * scale,
+                   tile_size * scale, tile_size * scale)
+    np.savez(out_dir / name,
+             data=out,
+             raster=Path(path).name,
+             res=res,
+             scale=scale,
+             split=split,
+             bounds=win_bounds(inner, src.transform))
+    return True
+
+
 def prepare_dataset(input_dir, output_dir, tile_size, stride_frac, sigma_px,
-                    val_frac, scales, min_res, max_res):
+                    val_frac, scales, min_res, max_res, workers, use_threads):
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     full = tile_size + 2 * PAD
 
-    for p in sorted(Path(input_dir).glob("*.tif")):
-        with rasterio.open(p) as src:
-            native = src.res[0]
-            split_x = src.width * (1 - val_frac)
+    Pool = ThreadPoolExecutor if use_threads else ProcessPoolExecutor
+    with Pool(max_workers=workers) as pool:
+        for p in sorted(Path(input_dir).glob("*.tif")):
+            with rasterio.open(p) as src:
+                native = src.res[0]
+                width, height = src.width, src.height
+            split_x = width * (1 - val_frac)
 
             for scale in scales:
                 res = native * scale
@@ -43,43 +84,31 @@ def prepare_dataset(input_dir, output_dir, tile_size, stride_frac, sigma_px,
 
                 foot = full * scale
                 step = tile_size * stride_frac * scale
-                rows = np.arange(0, src.height - foot + 1, step)
+                rows = np.arange(0, height - foot + 1, step)
                 regions = {
                     "train": np.arange(0, split_x - foot + 1, step),
-                    "val": np.arange(split_x, src.width - foot + 1, step),
+                    "val": np.arange(split_x, width - foot + 1, step),
                 }
 
-                jobs = [(split, c, r)
+                jobs = [(split, float(c), float(r))
                         for split, cols in regions.items()
                         for c, r in product(cols, rows)]
                 if not jobs:
                     tqdm.write(f"{p.name} x{scale:g}: raster too small, skipping")
                     continue
 
+                fn = partial(process_tile, path=str(p), scale=scale, res=res,
+                             foot=foot, full=full, tile_size=tile_size,
+                             sigma_px=sigma_px, out_dir=out_dir)
+
                 kept = 0
-                bar = tqdm(jobs, desc=f"{p.stem} x{scale:g} ({res:g}m)",
+                bar = tqdm(total=len(jobs), desc=f"{p.stem} x{scale:g} ({res:g}m)",
                            unit="tile", leave=False)
-                for split, c, r in bar:
-                    tile = read_tile(src, c, r, foot, full, scale)
-                    if np.isnan(tile).any():
-                        continue
-
-                    bands = derive_dem_bands(tile, sigma_px=sigma_px)
-                    out = bands[:, PAD:-PAD, PAD:-PAD]
-
-                    name = f"{p.stem}_x{scale:g}_{int(c)}_{int(r)}.npz"
-                    inner = Window(c + PAD * scale, r + PAD * scale,
-                                   tile_size * scale, tile_size * scale)
-                    np.savez(out_dir / name,
-                             data=out,
-                             raster=p.name,
-                             res=res,
-                             scale=scale,
-                             split=split,
-                             bounds=win_bounds(inner, src.transform))
-
-                    kept += 1
+                for ok in pool.map(fn, jobs, chunksize=8):
+                    kept += ok
+                    bar.update()
                     bar.set_postfix(kept=kept)
+                bar.close()
 
                 tqdm.write(f"{p.name} x{scale:g} ({res:g}m): "
                            f"{kept}/{len(jobs)} tiles saved")
@@ -97,6 +126,8 @@ def main():
                     default=[0.2, 0.5, 0.75, 1, 1.5, 2.0, 5.0, 10.0])
     ap.add_argument("--min_res", type=float, default=1)
     ap.add_argument("--max_res", type=float, default=25)
+    ap.add_argument("--workers", type=int, default=8)
+    ap.add_argument("--use_threads", action="store_true")
     args = ap.parse_args()
     prepare_dataset(**vars(args))
 
