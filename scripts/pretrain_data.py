@@ -70,24 +70,20 @@ def build_pretraining_loaders(args, output):
             root=args.prepared_root,
             norm_stats=norm_stats,
             augment=not args.no_augment,
-            split="train",
-            sample=sample
+            prepared_paths=train_paths,
         )
         val_dataset = DEMPretrainDataset(
             root=args.prepared_root,
             norm_stats=norm_stats,
             augment=False,
-            split="val",
-            sample=sample
+            prepared_paths=val_paths,
+        )
+        train_sampler = (
+            build_weighted_sampler(train_dataset, num_samples=args.length)
+            if sample
+            else None
         )
 
-        if sample:
-            train_sampler = build_weighted_sampler(
-                train_dataset,
-                num_samples=args.length,
-            )
-        else:
-            train_sampler = None
         if args.val_length is not None:
             if args.val_length < 1:
                 raise ValueError("--val_length must be greater than zero")
@@ -110,7 +106,6 @@ def build_pretraining_loaders(args, output):
             length=args.length,
             scale_range=(args.scale_min, args.scale_max),
             max_nodata=args.max_nodata,
-            sample=False,
             augment=not args.no_augment,
         )
         val_dataset = DEMPretrainDataset(
@@ -120,7 +115,6 @@ def build_pretraining_loaders(args, output):
             length=val_length,
             scale_range=(args.scale_min, args.scale_max),
             max_nodata=args.max_nodata,
-            sample=False,
             augment=False,
         )
         train_sampler = None
@@ -132,18 +126,12 @@ def build_pretraining_loaders(args, output):
         "pin_memory": args.device.startswith("cuda"),
         "persistent_workers": args.workers > 0,
     }
-    if train_sampler is not None:
-        train_loader = DataLoader(
-            train_dataset,
-            sampler=train_sampler,
-            **loader_options,
-        )
-    else:
-        train_loader = DataLoader(
-            train_dataset,
-            shuffle=True,
-            **loader_options,
-        )
+    train_loader_options = (
+        {"sampler": train_sampler}
+        if train_sampler is not None
+        else {"shuffle": True}
+    )
+    train_loader = DataLoader(train_dataset, **train_loader_options, **loader_options)
     val_loader = DataLoader(
         val_dataset,
         shuffle=False,

@@ -58,7 +58,11 @@ def main():
     parser.add_argument("--max_nodata", type=float, default=0.05)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--no_augment", action="store_true")
-    parser.add_argument("--sample", action="store_true")
+    parser.add_argument(
+        "--sample",
+        action="store_true",
+        help="Balance prepared tiles by region and resolution.",
+    )
     parser.add_argument(
         "--device",
         type=str,
@@ -132,6 +136,8 @@ def main():
     best_epoch = -1
     best_encoder_state = None
     bad_epochs = 0
+
+    print(f"Starting ViT MAE pretraining for {args.epochs} epochs...")
     for epoch in range(args.epochs):
         train_loss = train_epoch(
             model,

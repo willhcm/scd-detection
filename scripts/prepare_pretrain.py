@@ -92,15 +92,17 @@ def process_tile(job, path, scale, res, foot, full, tile_size, sigma_px, out_dir
     bands = derive_dem_bands(tile, sigma_px=sigma_px)
     out = bands[:, PAD:-PAD, PAD:-PAD]
 
-    name = f"{Path(path).stem}_x{scale:g}_{int(c)}_{int(r)}.npz"
+    name = (
+        f"{Path(path).stem}_x{scale:g}_res{res:.12g}m_"
+        f"{int(c)}_{int(r)}.npz"
+    )
     inner = Window(c + PAD * scale, r + PAD * scale,
                    tile_size * scale, tile_size * scale)
-    np.savez(out_dir / name,
+    np.savez(out_dir / split / name,
              data=out,
              raster=Path(path).name,
              res=res,
              scale=scale,
-             split=split,
              crs=src.crs.to_string(),
              bounds=win_bounds(inner, src.transform))
     return True
@@ -110,6 +112,8 @@ def prepare_dataset(input_dir, output_dir, tile_size, stride_frac, sigma_px,
                     val_frac, scales, min_res, max_res, workers, use_threads):
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    for split in ("train", "val"):
+        (out_dir / split).mkdir(parents=True, exist_ok=True)
     full = tile_size + 2 * PAD
 
     Pool = ThreadPoolExecutor if use_threads else ProcessPoolExecutor

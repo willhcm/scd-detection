@@ -1,5 +1,6 @@
 # pretrainer class for pretraining the model on unlabeled DEM data
 # Approach based on Contrastive Predictive Coding.
+import re
 import sys
 from pathlib import Path
 
@@ -288,43 +289,32 @@ LAYERS = ["DEM", "DEM_SLOPE", "RR", "LAPLACE"]
 PAD = 48 # 4 * sigma (12) for gaussian smoothing of RR
 
 
-def _prepared_tile_metadata(archive):
+def _prepared_tile_resolution(archive):
     resolution_key = "res" if "res" in archive else "resolution_m"
-    raster_key = "region" if "region" in archive else "raster"
-    resolution = float(np.asarray(archive[resolution_key]).item())
-    region = str(np.asarray(archive[raster_key]).item())
-    split = (
-        str(np.asarray(archive["split"]).item())
-        if "split" in archive
-        else None
-    )
-    return resolution, region, split
+    return float(np.asarray(archive[resolution_key]).item())
 
 
 def _prepared_tile_values(archive):
     image_key = "data" if "data" in archive else "image"
     image = np.asarray(archive[image_key], dtype=np.float32)
-    resolution, region, split = _prepared_tile_metadata(archive)
-    return image, resolution, region, split
+    return image, _prepared_tile_resolution(archive)
 
 
 def prepared_tile_paths(root, split=None):
     root = Path(root)
-    if not root.is_dir():
-        raise FileNotFoundError(f"Prepared tile directory does not exist: {root}")
+    if split not in (None, "train", "val"):
+        raise ValueError(f"Unsupported prepared-tile split: {split}")
 
-    paths = sorted(root.rglob("*.npz"))
-    selected = []
-    for path in paths:
-        with np.load(path, allow_pickle=False) as archive:
-            _, _, tile_split = _prepared_tile_metadata(archive)
-        if split is None or tile_split == split:
-            selected.append(path)
+    tile_dir = root if split is None else root / split
+    if not tile_dir.is_dir():
+        raise FileNotFoundError(
+            f"Prepared tile directory does not exist: {tile_dir}"
+        )
 
-    if not selected:
-        split_message = f" for split {split!r}" if split is not None else ""
-        raise ValueError(f"No prepared .npz tiles found under {root}{split_message}")
-    return selected
+    paths = sorted(tile_dir.rglob("*.npz"))
+    if not paths:
+        raise ValueError(f"No prepared .npz tiles found under {tile_dir}")
+    return paths
 
 
 def compute_pretrain_norm_stats(
@@ -349,7 +339,7 @@ def compute_pretrain_norm_stats(
 
     for path in tile_paths:
         with np.load(path, allow_pickle=False) as archive:
-            resolution, _, _ = _prepared_tile_metadata(archive)
+            resolution = _prepared_tile_resolution(archive)
         if not np.isfinite(resolution) or resolution <= 0:
             raise ValueError(f"Invalid tile resolution in {path}: {resolution}")
         max_res = max(max_res, resolution)
@@ -357,7 +347,7 @@ def compute_pretrain_norm_stats(
     for index in selected_indices:
         path = tile_paths[int(index)]
         with np.load(path, allow_pickle=False) as archive:
-            image, _, _, _ = _prepared_tile_values(archive)
+            image, _ = _prepared_tile_values(archive)
         if image.ndim != 3 or image.shape[0] != len(LAYERS):
             raise ValueError(
                 f"Expected {len(LAYERS)} DEM bands in {path}, got {image.shape}"
@@ -402,26 +392,39 @@ def compute_pretrain_norm_stats(
     return stats
 
 
+_TILE_PATH_PATTERN = re.compile(
+    r"^(?P<region>.+)_x(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
+    r"_res(?P<resolution>(?:\d+(?:\.\d*)?|\.\d+)"
+    r"(?:[eE][+-]?\d+)?)m_"
+)
+
+
+def _tile_sampling_metadata(path):
+    match = _TILE_PATH_PATTERN.match(Path(path).stem)
+    if match is None:
+        raise ValueError(
+            "Prepared tile filename must contain region, scale, and resolution "
+            f"as '<region>_x<scale>_res<resolution>m_...': {path}"
+        )
+    return match.group("region"), round(float(match.group("resolution")), 6)
+
+
 def build_weighted_sampler(dataset, num_samples=None):
     if not dataset.prepared_mode:
         raise ValueError("Weighted sampling is only available for prepared tiles")
-    if not dataset.metadata:
+    if not dataset.paths:
         raise ValueError("Cannot sample an empty prepared dataset")
 
+    metadata = [_tile_sampling_metadata(path) for path in dataset.paths]
     region_counts = {}
     resolution_counts = {}
-    for item in dataset.metadata:
-        region = item["region"]
-        resolution = item["resolution"]
+    for region, resolution in metadata:
         region_counts[region] = region_counts.get(region, 0) + 1
         resolution_counts[resolution] = resolution_counts.get(resolution, 0) + 1
 
     weights = [
-        1.0 / (
-            region_counts[item["region"]]
-            * resolution_counts[item["resolution"]]
-        )
-        for item in dataset.metadata
+        1.0 / (region_counts[region] * resolution_counts[resolution])
+        for region, resolution in metadata
     ]
     return torch.utils.data.WeightedRandomSampler(
         weights,
@@ -442,9 +445,8 @@ class DEMPretrainDataset(MaskRCNNDataset):
         augment=True,
         raster_paths=None,
         split=None,
-        sample=False):
-
-        self.sample = sample
+        prepared_paths=None,
+    ):
         self.crop = crop
         self.length = length
         self.scale_range = scale_range
@@ -452,25 +454,17 @@ class DEMPretrainDataset(MaskRCNNDataset):
         self.coordinate_stride = crop
         self._src = {}
         self.prepared_mode = root is not None
-        self.metadata = []
         if self.prepared_mode:
-            paths = prepared_tile_paths(root, split=split)
-
-            if sample:
-                for path in paths:
-                    with np.load(path, allow_pickle=False) as archive:
-                        resolution, region, tile_split = _prepared_tile_metadata(archive)
-                    self.metadata.append(
-                        {
-                            "region": region,
-                            "resolution": round(resolution, 6),
-                            "split": tile_split,
-                        }
-                    )
+            paths = (
+                prepared_tile_paths(root, split=split)
+                if prepared_paths is None
+                else prepared_paths
+            )
             if norm_stats is None:
-                norm_stats = compute_pretrain_norm_stats(paths)
+                raise ValueError(
+                    "norm_stats are required for prepared-tile pretraining"
+                )
             super().__init__(paths, norm_stats, augment=augment)
-            self.sample_paths = self.paths
         else:
             if raster_paths is None:
                 raise ValueError("Provide either a prepared root or raster_paths")
@@ -493,18 +487,6 @@ class DEMPretrainDataset(MaskRCNNDataset):
 
     def __len__(self):
         return len(self.paths) if self.prepared_mode else self.length
-
-    def dist(self):
-        if not self.prepared_mode:
-            raise ValueError("Tile distributions are only available for prepared tiles")
-        region_counts = {}
-        resolution_counts = {}
-        for item in self.metadata:
-            region = item["region"]
-            resolution = item["resolution"]
-            region_counts[region] = region_counts.get(region, 0) + 1
-            resolution_counts[resolution] = resolution_counts.get(resolution, 0) + 1
-        return region_counts, resolution_counts
 
     def sampler(self, num_samples=None):
         return build_weighted_sampler(self, num_samples=num_samples)
@@ -621,7 +603,7 @@ class DEMPretrainDataset(MaskRCNNDataset):
         if self.prepared_mode:
             path = self.paths[idx]
             with np.load(path, allow_pickle=False) as archive:
-                image, res, _, _ = _prepared_tile_values(archive)
+                image, res = _prepared_tile_values(archive)
             if image.ndim != 3 or image.shape[0] != len(LAYERS):
                 raise ValueError(
                     f"Expected {len(LAYERS)} DEM bands in {path}, got {image.shape}"

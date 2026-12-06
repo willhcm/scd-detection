@@ -58,7 +58,10 @@ python scripts/pretrain_vit.py \
 The tile preparer reprojects each input in memory to the UTM zone at its
 center, preserving its approximate native ground resolution. `--min_res` and
 `--max_res` are applied in meters, and each prepared tile stores its UTM CRS
-alongside its bounds.
+alongside its bounds. Tiles are written under `train/` and `val/` subfolders;
+the split is represented by the folder, not NPZ metadata. Filenames include
+the source region, scale, and resolution. Pass `--sample` to balance training
+tiles by the region and resolution parsed from those filenames.
 
 The prepared-tile loader uses the stored train/validation split and weighted
 sampling across source rasters and resolutions. `pretrain_mae.py` accepts the
