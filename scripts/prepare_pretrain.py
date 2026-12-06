@@ -94,7 +94,7 @@ def main():
     ap.add_argument("--sigma_px", type=int, default=12)
     ap.add_argument("--val_frac", type=float, default=0.2)
     ap.add_argument("--scales", type=float, nargs="+",
-                    default=[0.20, 0.35, 0.5, 0.75, 0.9, 1, 1.25, 1.5, 1.75, 2.0, 2.5])
+                    default=[0.2, 0.5, 0.75, 1, 1.5, 2.0, 5.0, 10.0])
     ap.add_argument("--min_res", type=float, default=1)
     ap.add_argument("--max_res", type=float, default=25)
     args = ap.parse_args()

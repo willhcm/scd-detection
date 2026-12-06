@@ -287,31 +287,223 @@ class Pretrainer:
 LAYERS = ["DEM", "DEM_SLOPE", "RR", "LAPLACE"]
 PAD = 48 # 4 * sigma (12) for gaussian smoothing of RR
 
+
+def _prepared_tile_metadata(archive):
+    resolution_key = "res" if "res" in archive else "resolution_m"
+    raster_key = "region" if "region" in archive else "raster"
+    resolution = float(np.asarray(archive[resolution_key]).item())
+    region = str(np.asarray(archive[raster_key]).item())
+    split = (
+        str(np.asarray(archive["split"]).item())
+        if "split" in archive
+        else None
+    )
+    return resolution, region, split
+
+
+def _prepared_tile_values(archive):
+    image_key = "data" if "data" in archive else "image"
+    image = np.asarray(archive[image_key], dtype=np.float32)
+    resolution, region, split = _prepared_tile_metadata(archive)
+    return image, resolution, region, split
+
+
+def prepared_tile_paths(root, split=None):
+    root = Path(root)
+    if not root.is_dir():
+        raise FileNotFoundError(f"Prepared tile directory does not exist: {root}")
+
+    paths = sorted(root.rglob("*.npz"))
+    selected = []
+    for path in paths:
+        with np.load(path, allow_pickle=False) as archive:
+            _, _, tile_split = _prepared_tile_metadata(archive)
+        if split is None or tile_split == split:
+            selected.append(path)
+
+    if not selected:
+        split_message = f" for split {split!r}" if split is not None else ""
+        raise ValueError(f"No prepared .npz tiles found under {root}{split_message}")
+    return selected
+
+
+def compute_pretrain_norm_stats(
+    tile_paths,
+    samples=300,
+    pixels_per_tile=4096,
+    seed=42,
+):
+    if not tile_paths:
+        raise ValueError("Cannot compute normalization statistics without tiles")
+    if samples < 1 or pixels_per_tile < 1:
+        raise ValueError("samples and pixels_per_tile must be positive")
+
+    rng = np.random.default_rng(seed)
+    selected_indices = rng.choice(
+        len(tile_paths),
+        size=min(samples, len(tile_paths)),
+        replace=False,
+    )
+    channel_values = {name: [] for name in ("DEM", "SLOPE", "RR", "LAPLACE")}
+    max_res = 0.0
+
+    for path in tile_paths:
+        with np.load(path, allow_pickle=False) as archive:
+            resolution, _, _ = _prepared_tile_metadata(archive)
+        if not np.isfinite(resolution) or resolution <= 0:
+            raise ValueError(f"Invalid tile resolution in {path}: {resolution}")
+        max_res = max(max_res, resolution)
+
+    for index in selected_indices:
+        path = tile_paths[int(index)]
+        with np.load(path, allow_pickle=False) as archive:
+            image, _, _, _ = _prepared_tile_values(archive)
+        if image.ndim != 3 or image.shape[0] != len(LAYERS):
+            raise ValueError(
+                f"Expected {len(LAYERS)} DEM bands in {path}, got {image.shape}"
+            )
+
+        dem = image[0]
+        finite_dem = dem[np.isfinite(dem)]
+        if not finite_dem.size:
+            continue
+        sampled = rng.choice(
+            finite_dem,
+            size=min(pixels_per_tile, finite_dem.size),
+            replace=False,
+        )
+        channel_values["DEM"].append(sampled - np.median(finite_dem))
+
+        for name, band in (
+            ("SLOPE", np.power(np.maximum(image[1], 0), 0.25)),
+            ("RR", image[2]),
+            ("LAPLACE", image[3]),
+        ):
+            values = band[np.isfinite(band)]
+            if values.size:
+                sampled = rng.choice(
+                    values,
+                    size=min(pixels_per_tile, values.size),
+                    replace=False,
+                )
+                channel_values[name].append(sampled)
+
+    stats = {"max_res": max_res}
+    for name, chunks in channel_values.items():
+        if not chunks:
+            raise ValueError(f"Could not collect finite samples for {name}")
+        values = np.concatenate(chunks)
+        median = float(np.median(values))
+        q25, q75 = np.percentile(values, [25, 75])
+        iqr = float(q75 - q25)
+        if not np.isfinite(iqr) or iqr <= 0:
+            raise ValueError(f"IQR is zero while computing {name} normalization")
+        stats[name] = {"median": median, "iqr": iqr}
+    return stats
+
+
+def build_weighted_sampler(dataset, num_samples=None):
+    if not dataset.prepared_mode:
+        raise ValueError("Weighted sampling is only available for prepared tiles")
+    if not dataset.metadata:
+        raise ValueError("Cannot sample an empty prepared dataset")
+
+    region_counts = {}
+    resolution_counts = {}
+    for item in dataset.metadata:
+        region = item["region"]
+        resolution = item["resolution"]
+        region_counts[region] = region_counts.get(region, 0) + 1
+        resolution_counts[resolution] = resolution_counts.get(resolution, 0) + 1
+
+    weights = [
+        1.0 / (
+            region_counts[item["region"]]
+            * resolution_counts[item["resolution"]]
+        )
+        for item in dataset.metadata
+    ]
+    return torch.utils.data.WeightedRandomSampler(
+        weights,
+        num_samples=len(weights) if num_samples is None else num_samples,
+        replacement=True,
+    )
+
+
 class DEMPretrainDataset(MaskRCNNDataset):
-    def __init__(self, raster_paths, norm_stats, crop=512, length=20000,
-                 scale_range=(0.5, 2), max_nodata=0.05, augment=True,):
-        super().__init__(raster_paths, norm_stats, augment=augment)
+    def __init__(
+        self,
+        root=None,
+        norm_stats=None,
+        crop=512,
+        length=20000,
+        scale_range=(0.5, 2),
+        max_nodata=0.05,
+        augment=True,
+        raster_paths=None,
+        split=None,
+    ):
         self.crop = crop
         self.length = length
         self.scale_range = scale_range
         self.max_nodata = max_nodata
-        self.coordinate_stride = crop 
-       
-        self._src = {}  # opened lazily so each worker gets its own handles
-        self.all_coordinates = {path: self.possible_coordinates(path) for path in self.paths}
-
-        empty_paths = [path for path, coords in self.all_coordinates.items() if not coords]
-
-        if empty_paths:
-            raise ValueError(
-                "Could not generate tile coordinates for these rasters: "
-                + ", ".join(map(str, empty_paths))
-            )
-        
-        self.sample_paths = self._balanced_path_schedule()
+        self.coordinate_stride = crop
+        self._src = {}
+        self.prepared_mode = root is not None
+        self.metadata = []
+        if self.prepared_mode:
+            paths = prepared_tile_paths(root, split=split)
+            for path in paths:
+                with np.load(path, allow_pickle=False) as archive:
+                    resolution, region, tile_split = _prepared_tile_metadata(archive)
+                self.metadata.append(
+                    {
+                        "region": region,
+                        "resolution": round(resolution, 6),
+                        "split": tile_split,
+                    }
+                )
+            if norm_stats is None:
+                norm_stats = compute_pretrain_norm_stats(paths)
+            super().__init__(paths, norm_stats, augment=augment)
+            self.sample_paths = self.paths
+        else:
+            if raster_paths is None:
+                raise ValueError("Provide either a prepared root or raster_paths")
+            if norm_stats is None:
+                raise ValueError("norm_stats are required for raw-raster pretraining")
+            super().__init__(raster_paths, norm_stats, augment=augment)
+            self.all_coordinates = {
+                path: self.possible_coordinates(path) for path in self.paths
+            }
+            empty_paths = [
+                path for path, coordinates in self.all_coordinates.items()
+                if not coordinates
+            ]
+            if empty_paths:
+                raise ValueError(
+                    "Could not generate tile coordinates for these rasters: "
+                    + ", ".join(map(str, empty_paths))
+                )
+            self.sample_paths = self._balanced_path_schedule()
 
     def __len__(self):
-        return self.length
+        return len(self.paths) if self.prepared_mode else self.length
+
+    def dist(self):
+        if not self.prepared_mode:
+            raise ValueError("Tile distributions are only available for prepared tiles")
+        region_counts = {}
+        resolution_counts = {}
+        for item in self.metadata:
+            region = item["region"]
+            resolution = item["resolution"]
+            region_counts[region] = region_counts.get(region, 0) + 1
+            resolution_counts[resolution] = resolution_counts.get(resolution, 0) + 1
+        return region_counts, resolution_counts
+
+    def sampler(self, num_samples=None):
+        return build_weighted_sampler(self, num_samples=num_samples)
 
     def _open(self, path):
         if path not in self._src:
@@ -333,11 +525,10 @@ class DEMPretrainDataset(MaskRCNNDataset):
             while center <= limit:
                 values.append(center)
                 center += self.coordinate_stride
-            if values[-1] != limit:
+            if not values or values[-1] != limit:
                 values.append(limit)
             return values
 
-        # Coordinates are tile centers so resolution scaling stays centered on each location.
         return [
             (row, col)
             for row in centers(row_start, max_row)
@@ -351,7 +542,6 @@ class DEMPretrainDataset(MaskRCNNDataset):
                 "length must be at least the number of raster paths so each "
                 "raster can be represented in every epoch"
             )
-
         per_path = self.length // len(paths)
         remainder = self.length % len(paths)
         path_schedule = [path for path in paths for _ in range(per_path)]
@@ -424,26 +614,39 @@ class DEMPretrainDataset(MaskRCNNDataset):
         return bands, res
 
     def __getitem__(self, idx):
-        path = self.sample_paths[idx]
-        coordinates = self.all_coordinates[path]
-        row, col = random.choice(coordinates)
-        fallback_coordinates = random.sample(
-            coordinates,
-            min(19, len(coordinates)),
-        )
-        candidates = [
-            (row, col),
-            *(coord for coord in fallback_coordinates if coord != (row, col))]
-
-        for candidate_row, candidate_col in candidates:
-            sample = self._generate_tile(path, candidate_row, candidate_col)
-            if sample is not None:
-                image, res = sample
-                break
+        if self.prepared_mode:
+            path = self.paths[idx]
+            with np.load(path, allow_pickle=False) as archive:
+                image, res, _, _ = _prepared_tile_values(archive)
+            if image.ndim != 3 or image.shape[0] != len(LAYERS):
+                raise ValueError(
+                    f"Expected {len(LAYERS)} DEM bands in {path}, got {image.shape}"
+                )
+            if not np.isfinite(res) or res <= 0:
+                raise ValueError(f"Invalid resolution in {path}: {res}")
         else:
-            raise RuntimeError(
-                f"No valid crop found in {path} after trying "
-                f"{len(candidates)} coordinates; check nodata / paths")
+            path = self.sample_paths[idx]
+            coordinates = self.all_coordinates[path]
+            row, col = random.choice(coordinates)
+            fallback_coordinates = random.sample(
+                coordinates,
+                min(19, len(coordinates)),
+            )
+            candidates = [
+                (row, col),
+                *(coord for coord in fallback_coordinates if coord != (row, col)),
+            ]
+
+            for candidate_row, candidate_col in candidates:
+                sample = self._generate_tile(path, candidate_row, candidate_col)
+                if sample is not None:
+                    image, res = sample
+                    break
+            else:
+                raise RuntimeError(
+                    f"No valid crop found in {path} after trying "
+                    f"{len(candidates)} coordinates; check nodata / paths"
+                )
 
         li = {n: i for i, n in enumerate(LAYERS)}
         idxs = list(range(len(LAYERS)))

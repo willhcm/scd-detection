@@ -42,6 +42,24 @@ pretrains a small ViT encoder with masked-patch reconstruction; stage two loads
 that encoder into the ViT-backed Mask R-CNN. The detector stores object F1,
 pixel F1/IoU, and box IoU metrics alongside the existing training metrics.
 
+To precompute multiresolution tiles, then pretrain on that output directory,
+run:
+
+```bash
+python scripts/prepare_pretrain.py \
+  --input_dir /path/to/dems \
+  --output_dir /path/to/pretraining_tiles
+
+python scripts/pretrain_vit.py \
+  --prepared_root /path/to/pretraining_tiles \
+  --output results/pretraining/vit_mae_encoder.pt
+```
+
+The prepared-tile loader uses the stored train/validation split and weighted
+sampling across source rasters and resolutions. `pretrain_mae.py` accepts the
+same `--prepared_root` option. Both pretraining scripts also retain their raw
+raster input options.
+
 ```bash
 python scripts/pretrain_vit.py \
   --raster_root /path/to/unlabeled/dems \
