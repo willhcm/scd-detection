@@ -28,6 +28,7 @@ from scripts.pretrain import (
 
 def build_pretraining_loaders(args, output):
     prepared = args.prepared_root is not None
+    sample = args.sample
     if prepared:
         train_paths = prepared_tile_paths(args.prepared_root, split="train")
         val_paths = prepared_tile_paths(args.prepared_root, split="val")
@@ -77,10 +78,14 @@ def build_pretraining_loaders(args, output):
             augment=False,
             split="val",
         )
-        train_sampler = build_weighted_sampler(
-            train_dataset,
-            num_samples=args.length,
-        )
+
+        if sample:
+            train_sampler = build_weighted_sampler(
+                train_dataset,
+                num_samples=args.length,
+            )
+        else:
+            train_sampler = None
         if args.val_length is not None:
             if args.val_length < 1:
                 raise ValueError("--val_length must be greater than zero")

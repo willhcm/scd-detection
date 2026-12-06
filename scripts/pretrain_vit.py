@@ -58,6 +58,7 @@ def main():
     parser.add_argument("--max_nodata", type=float, default=0.05)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--no_augment", action="store_true")
+    parser.add_argument("--sample", action="store_true")
     parser.add_argument(
         "--device",
         type=str,
