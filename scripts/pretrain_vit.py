@@ -146,14 +146,22 @@ def main():
             scaler,
             device,
             amp_enabled,
+            progress=True,
+            progress_desc=f"Train {epoch + 1}/{args.epochs}",
         )
-        val_loss = validate(model, val_loader, device, amp_enabled)
+        val_loss = validate(
+            model,
+            val_loader,
+            device,
+            amp_enabled,
+            progress=True,
+            progress_desc=f"Validate {epoch + 1}/{args.epochs}",
+        )
         train_losses.append(train_loss)
         val_losses.append(val_loss)
         print(
             f"Epoch {epoch + 1}/{args.epochs} - "
-            f"train loss: {train_loss:.4f} - val loss: {val_loss:.4f}"
-        )
+            f"train loss: {train_loss:.4f} - val loss: {val_loss:.4f}")
 
         if val_loss < best_val_loss:
             best_val_loss = val_loss

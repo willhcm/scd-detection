@@ -6,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
+from tqdm.auto import tqdm
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
@@ -16,12 +17,26 @@ from scripts.pretrain import save_norm_stats
 from scripts.pretrain_data import build_pretraining_loaders
 
 
-def train_epoch(model, dataloader, optimizer, scaler, device, amp_enabled):
+def train_epoch(
+    model,
+    dataloader,
+    optimizer,
+    scaler,
+    device,
+    amp_enabled,
+    progress=False,
+    progress_desc="Training",
+):
     model.train()
     total_loss = 0.0
     batches = 0
 
-    for images, _ in dataloader:
+    batch_iterator = (
+        tqdm(dataloader, desc=progress_desc, leave=False)
+        if progress
+        else dataloader
+    )
+    for images, _ in batch_iterator:
         images = images.to(device, non_blocking=device.type == "cuda")
         optimizer.zero_grad(set_to_none=True)
         with torch.autocast(
@@ -41,12 +56,24 @@ def train_epoch(model, dataloader, optimizer, scaler, device, amp_enabled):
 
 
 @torch.inference_mode()
-def validate(model, dataloader, device, amp_enabled):
+def validate(
+    model,
+    dataloader,
+    device,
+    amp_enabled,
+    progress=False,
+    progress_desc="Validation",
+):
     model.eval()
     total_loss = 0.0
     batches = 0
 
-    for images, _ in dataloader:
+    batch_iterator = (
+        tqdm(dataloader, desc=progress_desc, leave=False)
+        if progress
+        else dataloader
+    )
+    for images, _ in batch_iterator:
         images = images.to(device, non_blocking=device.type == "cuda")
         with torch.autocast(
             device_type="cuda" if amp_enabled else "cpu",
