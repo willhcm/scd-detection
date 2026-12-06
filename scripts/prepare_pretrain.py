@@ -1,4 +1,5 @@
 import argparse
+import math
 import sys
 import threading
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
@@ -8,7 +9,10 @@ from pathlib import Path
 
 import numpy as np
 import rasterio
+from rasterio.crs import CRS
 from rasterio.enums import Resampling
+from rasterio.vrt import WarpedVRT
+from rasterio.warp import calculate_default_transform, transform
 from rasterio.windows import Window
 from rasterio.windows import bounds as win_bounds
 from tqdm import tqdm
@@ -22,13 +26,51 @@ PAD = 48
 _local = threading.local()
 
 
+def projected_grid(src):
+    if src.crs is None:
+        raise ValueError(f"Raster has no CRS: {src.name}")
+
+    center_x, center_y = src.xy(src.height / 2, src.width / 2)
+    longitudes, latitudes = transform(
+        src.crs, CRS.from_epsg(4326), [center_x], [center_y]
+    )
+    longitude, latitude = longitudes[0], latitudes[0]
+    if not math.isfinite(longitude) or not math.isfinite(latitude):
+        raise ValueError(f"Could not determine raster center in WGS 84: {src.name}")
+    if not -80 <= latitude <= 84:
+        raise ValueError(f"Raster center is outside the UTM latitude range: {src.name}")
+
+    zone = min(60, max(1, int((longitude + 180) // 6) + 1))
+    epsg = (32600 if latitude >= 0 else 32700) + zone
+    target_crs = CRS.from_epsg(epsg)
+    dst_transform, width, height = calculate_default_transform(
+        src.crs, target_crs, src.width, src.height, *src.bounds
+    )
+    return target_crs, dst_transform, width, height
+
+
 def get_src(path):
     cur = getattr(_local, "cur", None)
     if cur is None or cur[0] != path:
         if cur is not None:
+            cur[2].close()
             cur[1].close()
-        _local.cur = (path, rasterio.open(path))
-    return _local.cur[1]
+        source = rasterio.open(path)
+        try:
+            target_crs, dst_transform, width, height = projected_grid(source)
+            vrt = WarpedVRT(
+                source,
+                crs=target_crs,
+                transform=dst_transform,
+                width=width,
+                height=height,
+                resampling=Resampling.bilinear,
+            )
+        except Exception:
+            source.close()
+            raise
+        _local.cur = (path, source, vrt)
+    return _local.cur[2]
 
 
 def read_tile(src, col, row, foot, full, scale):
@@ -59,6 +101,7 @@ def process_tile(job, path, scale, res, foot, full, tile_size, sigma_px, out_dir
              res=res,
              scale=scale,
              split=split,
+             crs=src.crs.to_string(),
              bounds=win_bounds(inner, src.transform))
     return True
 
@@ -73,8 +116,8 @@ def prepare_dataset(input_dir, output_dir, tile_size, stride_frac, sigma_px,
     with Pool(max_workers=workers) as pool:
         for p in sorted(Path(input_dir).glob("*.tif")):
             with rasterio.open(p) as src:
-                native = src.res[0]
-                width, height = src.width, src.height
+                _, dst_transform, width, height = projected_grid(src)
+                native = math.sqrt(abs(dst_transform.a * dst_transform.e))
             split_x = width * (1 - val_frac)
 
             for scale in scales:

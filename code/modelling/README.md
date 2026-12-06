@@ -55,6 +55,11 @@ python scripts/pretrain_vit.py \
   --output results/pretraining/vit_mae_encoder.pt
 ```
 
+The tile preparer reprojects each input in memory to the UTM zone at its
+center, preserving its approximate native ground resolution. `--min_res` and
+`--max_res` are applied in meters, and each prepared tile stores its UTM CRS
+alongside its bounds.
+
 The prepared-tile loader uses the stored train/validation split and weighted
 sampling across source rasters and resolutions. `pretrain_mae.py` accepts the
 same `--prepared_root` option. Both pretraining scripts also retain their raw
