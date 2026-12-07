@@ -150,6 +150,12 @@ class ViTEncoder(nn.Module):
     def to_map(self, tokens, grid_size):
         return tokens.transpose(1, 2).reshape(tokens.shape[0], self.embed_dim, *grid_size)
 
+    def encode_tokens(self, tokens):
+        # Masked sequences are not a complete grid, so each block uses global attention.
+        for block in self.blocks:
+            tokens = self.run_block(block, tokens, grid_size=None, window=0)
+        return self.norm(tokens)
+
     def forward(self, images):
         tokens, grid_size = self.patch_tokens(images)
         tokens = tokens + self.position_embeddings(grid_size, tokens.device, tokens.dtype)
