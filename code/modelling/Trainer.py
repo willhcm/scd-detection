@@ -53,6 +53,7 @@ class Trainer():
         vit_embed_dim=192,
         vit_depth=12,
         vit_num_heads=3,
+        vit_drop_path_rate=0.0,
     ):
         """Create a trainer and connect it to a dataset wrapper.
 
@@ -61,8 +62,7 @@ class Trainer():
         root : str or pathlib.Path
             Directory of detector-training ``.npz`` tiles.
         device : str
-            Device label retained by the trainer for reporting; model tensors
-            are moved to the available CUDA device when training starts.
+            Device used for model training and batch placement.
         pretrained : bool, default=False
             Initialize the ResNet-50 Mask R-CNN from TorchVision weights and
             use staged learning rates instead of scratch-training schedule.
@@ -77,6 +77,7 @@ class Trainer():
         self.vit_embed_dim = vit_embed_dim
         self.vit_depth = vit_depth
         self.vit_num_heads = vit_num_heads
+        self.vit_drop_path_rate = vit_drop_path_rate
         self.set_seed(42)
 
     @staticmethod
@@ -96,7 +97,10 @@ class Trainer():
         random_train=False,
         exclude_region=None,
         test_size=0.2,
-        num_workers=4):
+        num_workers=4,
+        finetune_vit=False,
+        backbone_lr=1e-5,
+        head_lr=1e-4):
 
         """Train and validate one detector split.
 
@@ -148,7 +152,14 @@ class Trainer():
             vit_embed_dim=self.vit_embed_dim,
             vit_depth=self.vit_depth,
             vit_num_heads=self.vit_num_heads,
+            vit_drop_path_rate=self.vit_drop_path_rate,
         )
+        if finetune_vit and self.backbone_name != "vit":
+            raise ValueError("ViT fine-tuning requires backbone_name='vit'")
+        if finetune_vit and not self.pretrained_encoder:
+            raise ValueError("ViT fine-tuning requires a pretrained encoder")
+        if finetune_vit and self.pretrained:
+            raise ValueError("ViT fine-tuning cannot use ResNet pretrained weights")
         if self.pretrained_encoder:
             encoder_path = Path(self.pretrained_encoder)
             if not encoder_path.is_file():
@@ -182,7 +193,7 @@ class Trainer():
         print(f"Training with {len(train_loader)} batches of size {batch_size}.")
         print(f'Input channels: {model.in_channels}.')
 
-        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        device = torch.device(self.device)
         model.to(device)
 
         train_losses = []
@@ -196,7 +207,7 @@ class Trainer():
         pixel_f1s = []
         old_f1s = []
         bbox_ious = []
-        patience = 20
+        patience = epochs if finetune_vit else 20
         bad_epochs = 0
         best_loss = float("inf")
         best_state = None
@@ -205,7 +216,29 @@ class Trainer():
         object_sizes = []
         real_object_diameters = []
 
-        if model.pretrained:
+        if finetune_vit:
+            model.set_training_stage(stage=5)
+            backbone_parameters = list(model.model.backbone.parameters())
+            backbone_parameter_ids = {id(parameter) for parameter in backbone_parameters}
+            head_parameters = [
+                parameter
+                for parameter in model.parameters()
+                if id(parameter) not in backbone_parameter_ids
+            ]
+            optimizer = torch.optim.AdamW(
+                [
+                    {"params": backbone_parameters, "lr": backbone_lr},
+                    {"params": head_parameters, "lr": head_lr},
+                ],
+                weight_decay=1e-4,
+            )
+            scheduler = torch.optim.lr_scheduler.LambdaLR(
+                optimizer,
+                lr_lambda=lambda epoch: 0.01 + 0.99 * 0.5 * (
+                    1 + np.cos(np.pi * epoch / epochs)
+                ),
+            )
+        elif model.pretrained:
             current_stage = 1
             stage_start = {1: 0, 2: 35, 3: 60, 4: 80, 5: 100}
             stage_end = {1: 35, 2: 60, 3: 80, 4: 100, 5: epochs}

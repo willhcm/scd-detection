@@ -129,6 +129,7 @@ class ViTFPN(nn.Module):
         embed_dim=192,
         depth=12,
         num_heads=3,
+        drop_path_rate=0.0,
     ):
         super().__init__()
         self.body = ViTBackboneBody(
@@ -138,6 +139,7 @@ class ViTFPN(nn.Module):
                 embed_dim=embed_dim,
                 depth=depth,
                 num_heads=num_heads,
+                drop_path_rate=drop_path_rate,
             )
         )
         self.fpn = FeaturePyramidNetwork(
@@ -166,7 +168,8 @@ class MaskRCNN(nn.Module):
         vit_patch_size=16,
         vit_embed_dim=192,
         vit_depth=12,
-        vit_num_heads=3):
+        vit_num_heads=3,
+        vit_drop_path_rate=0.0):
 
         super().__init__()
 
@@ -200,6 +203,7 @@ class MaskRCNN(nn.Module):
                     embed_dim=vit_embed_dim,
                     depth=vit_depth,
                     num_heads=vit_num_heads,
+                    drop_path_rate=vit_drop_path_rate,
                 )
             )
         else:

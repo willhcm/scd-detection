@@ -4,6 +4,47 @@ import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint
 
 
+class DropPath(nn.Module):
+    def __init__(self, probability=0.0):
+        super().__init__()
+        if not 0.0 <= probability < 1.0:
+            raise ValueError("drop-path probability must be in [0, 1)")
+        self.probability = probability
+
+    def forward(self, x):
+        if not self.training or self.probability == 0.0:
+            return x
+        keep_probability = 1.0 - self.probability
+        shape = (x.shape[0],) + (1,) * (x.ndim - 1)
+        mask = x.new_empty(shape).bernoulli_(keep_probability)
+        return x * mask / keep_probability
+
+
+class DropPathTransformerEncoderLayer(nn.TransformerEncoderLayer):
+    def __init__(self, *args, drop_path_rate=0.0, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.drop_path_attention = DropPath(drop_path_rate)
+        self.drop_path_mlp = DropPath(drop_path_rate)
+
+    def _sa_block(
+        self,
+        x,
+        attn_mask,
+        key_padding_mask,
+        is_causal=False,
+    ):
+        output = super()._sa_block(
+            x,
+            attn_mask,
+            key_padding_mask,
+            is_causal=is_causal,
+        )
+        return self.drop_path_attention(output)
+
+    def _ff_block(self, x):
+        return self.drop_path_mlp(super()._ff_block(x))
+
+
 class ViTEncoder(nn.Module):
     """Four-channel Vision Transformer that returns a dense feature map."""
 
@@ -15,6 +56,7 @@ class ViTEncoder(nn.Module):
         embed_dim=192,
         depth=12,
         num_heads=3,
+        drop_path_rate=0.0,
     ):
         super().__init__()
         if in_channels < 1 or patch_size < 1 or image_size < 1:
@@ -27,6 +69,8 @@ class ViTEncoder(nn.Module):
             raise ValueError("embed_dim must be divisible by num_heads")
         if depth < 1:
             raise ValueError("depth must be at least one")
+        if not 0.0 <= drop_path_rate < 1.0:
+            raise ValueError("drop_path_rate must be in [0, 1)")
 
         self.patch_size = patch_size
         self.base_grid_size = image_size // patch_size
@@ -41,15 +85,16 @@ class ViTEncoder(nn.Module):
             torch.zeros(1, self.base_grid_size**2, embed_dim)
         )
         self.blocks = nn.ModuleList(
-            nn.TransformerEncoderLayer(
+            DropPathTransformerEncoderLayer(
                 d_model=embed_dim,
                 nhead=num_heads,
                 dim_feedforward=4 * embed_dim,
                 activation="gelu",
                 batch_first=True,
                 norm_first=True,
+                drop_path_rate=drop_path_rate * index / max(depth - 1, 1),
             )
-            for _ in range(depth)
+            for index in range(depth)
         )
         self.norm = nn.LayerNorm(embed_dim)
         nn.init.trunc_normal_(self.pos_embed, std=0.02)

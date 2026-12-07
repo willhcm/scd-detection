@@ -63,10 +63,10 @@ the split is represented by the folder, not NPZ metadata. Filenames include
 the source region, scale, and resolution. Pass `--sample` to balance training
 tiles by the region and resolution parsed from those filenames.
 
-The prepared-tile loader uses the stored train/validation split and weighted
-sampling across source rasters and resolutions. `pretrain_mae.py` accepts the
-same `--prepared_root` option. Both pretraining scripts also retain their raw
-raster input options.
+The prepared-tile loader uses the `train/` and `val/` subfolders and can
+optionally balance sampling across source regions and resolutions. `pretrain_mae.py`
+accepts the same `--prepared_root` option. Both pretraining scripts also retain
+their raw raster input options.
 
 ```bash
 python scripts/pretrain_vit.py \
@@ -81,6 +81,22 @@ python scripts/train.py \
   --pretrained_encoder results/pretraining/vit_mae_encoder.pt \
   --run vit_mae_random
 ```
+
+For end-to-end ViT fine-tuning with stochastic depth, run:
+
+```bash
+python scripts/finetune_vit_maskrcnn.py \
+  --root /path/to/labeled/tiles \
+  --pretrained_encoder results/pretraining/vit_mae_encoder.pt \
+  --random_split \
+  --run vit_mae_finetune
+```
+
+This runs up to 100 epochs by default, keeps the full ViT backbone trainable,
+uses a lower backbone learning rate (`1e-5`) than the detector heads (`1e-4`),
+and applies linearly increasing drop-path up to `0.1`. Use
+`--folded_out_region <region>` instead of `--random_split` for a geographic
+holdout. The ViT architecture options must match the pretraining checkpoint.
 
 Replace `--random_split` with `--LORO_CV --folded_out_regions <regions...>`
 to use the existing leave-one-region-out workflow. The ViT MAE checkpoint
