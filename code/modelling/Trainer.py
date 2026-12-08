@@ -62,6 +62,65 @@ def vit_param_groups(model, depth, backbone_lr, head_lr, decay=0.9, weight_decay
     rest = [p for p in model.parameters() if id(p) not in encoder_ids and p.requires_grad]
     return list(groups.values()) + [{"params": rest, "lr": head_lr, "weight_decay": weight_decay}]
 
+def convnext_param_groups(
+    model,
+    backbone_lr,
+    head_lr,
+    decay=0.9,
+    weight_decay=0.1,
+):
+    if model.backbone_name != "convnextv2_tiny":
+        raise ValueError("ConvNeXt parameter groups require backbone_name='convnextv2_tiny'")
+
+    backbone = model.model.backbone.body
+    layers = [
+        (backbone.stem_0, backbone.stem_1),
+        (backbone.stages_0,),
+        (backbone.stages_1,),
+        (backbone.stages_2,),
+        (backbone.stages_3,),
+    ]
+
+    layer_for_param = {}
+    for layer_index, modules in enumerate(layers):
+        for module in modules:
+            for parameter in module.parameters():
+                layer_for_param[id(parameter)] = layer_index
+
+    groups = {}
+    backbone_ids = {id(parameter) for parameter in backbone.parameters()}
+
+    for name, parameter in backbone.named_parameters():
+        if not parameter.requires_grad:
+            continue
+
+        layer_index = layer_for_param.get(id(parameter))
+        if layer_index is None:
+            raise ValueError(f"Unmapped ConvNeXt encoder parameter: {name}")
+
+        lr = backbone_lr * decay ** (len(layers) - 1 - layer_index)
+        wd = 0.0 if parameter.ndim == 1 or name.endswith(".bias") else weight_decay
+        key = (layer_index, wd)
+        group = groups.setdefault(
+            key,
+            {"params": [], "lr": lr, "weight_decay": wd},
+        )
+        group["params"].append(parameter)
+
+    head_params = [
+        parameter
+        for parameter in model.parameters()
+        if parameter.requires_grad and id(parameter) not in backbone_ids
+    ]
+    if head_params:
+        groups[("heads", weight_decay)] = {
+            "params": head_params,
+            "lr": head_lr,
+            "weight_decay": weight_decay,
+        }
+
+    return list(groups.values())
+
 class Trainer():
     """Train the Mask R-CNN detector from tiled ``.npz`` training data.
 
