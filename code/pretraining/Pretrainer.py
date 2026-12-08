@@ -208,7 +208,7 @@ class DEMPretrainDataset(MaskRCNNDataset):
         super().__init__(paths, norm_stats, augment=augment)
 
     def __len__(self):
-        return len(self.paths) if self.prepared_mode else self.length
+        return len(self.paths)
 
     def sampler(self, num_samples=None):
         return build_weighted_sampler(self, num_samples=num_samples)
