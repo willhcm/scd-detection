@@ -26,9 +26,17 @@ from rasterio.warp import Resampling, reproject
 import torch
 from tqdm.auto import tqdm
 
+def collate_images(batch):
+    # the labelled dataset returns (image, target); pretraining only needs image + resolution
+    images = torch.stack([img for img, _ in batch])
+    res = torch.stack([t["resolution"] for _, t in batch])
+    return images, res
+
+
 
 LAYERS = ["DEM", "DEM_SLOPE", "RR", "LAPLACE"]
 PAD = 48 # 4 * sigma (12) for gaussian smoothing of RR
+
 
 def _prepared_tile_resolution(archive):
     resolution_key = "res" if "res" in archive else "resolution_m"
