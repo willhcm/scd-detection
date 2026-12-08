@@ -20,9 +20,7 @@ import math
 from loaders.DatasetTools import DatasetWrapper
 from helpers.DEMFeatures import derive_dem_bands
 from pretraining.Pretrainer import (
-    CPCModel,
     DEMPretrainDataset,
-    Pretrainer,
     collate_images,
 )
 
