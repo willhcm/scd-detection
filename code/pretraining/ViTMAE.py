@@ -40,8 +40,8 @@ class ViTMAE(nn.Module):
             embed_dim=embed_dim,
             depth=depth,
             num_heads=num_heads,
-            drop_path_rate=drop_path_rate,
-        )
+            drop_path_rate=drop_path_rate)
+        
         self.decoder_embed = nn.Linear(embed_dim, decoder_embed_dim)
         self.mask_token = nn.Parameter(torch.zeros(1, 1, decoder_embed_dim))
         self.decoder_pos_embed = nn.Parameter(
