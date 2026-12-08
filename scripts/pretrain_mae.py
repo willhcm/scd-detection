@@ -95,6 +95,11 @@ def main():
     parser.add_argument("--output", type=str, default="results/pretraining/convnextv2_tiny_fcmae_encoder.pt")
     parser.add_argument("--sample", action="store_true", help="Balance prepared tiles by region and resolution.")
     parser.add_argument("--epochs", type=int, default=250)
+    parser.add_argument(
+        "--resume",
+        type=Path,
+        help="Resume from a full FCMAE epoch checkpoint.",
+    )
     parser.add_argument("--batch_size", type=int, default=64)
     parser.add_argument("--workers", type=int, default=8)
     parser.add_argument("--warmup_epochs", type=int, default=5)
@@ -116,6 +121,9 @@ def main():
 
     args = parser.parse_args()
 
+    if args.resume is not None and not args.resume.is_file():
+        parser.error(f"Checkpoint not found: {args.resume}")
+
     random.seed(args.seed)
     np.random.seed(args.seed)
     torch.manual_seed(args.seed)
@@ -123,6 +131,7 @@ def main():
         torch.cuda.manual_seed_all(args.seed)
 
     output = REPO_ROOT / args.output
+    output.parent.mkdir(parents=True, exist_ok=True)
     train_loader, val_loader, norm_stats = build_pretraining_loaders(args, output)
 
     device = torch.device(args.device)
@@ -153,7 +162,62 @@ def main():
     best_val_loss = float("inf")
     best_epoch = -1
     best_encoder_state = None
-    for epoch in range(args.epochs):
+    start_epoch = 0
+
+    if args.resume is not None:
+        checkpoint = torch.load(args.resume, map_location=device)
+        required_keys = {
+            "epoch",
+            "model_state_dict",
+            "optimizer_state_dict",
+            "scaler_state_dict",
+            "scheduler_state_dict",
+        }
+        missing_keys = required_keys.difference(checkpoint)
+        if missing_keys:
+            missing = ", ".join(sorted(missing_keys))
+            raise ValueError(f"Checkpoint is missing required state: {missing}")
+
+        start_epoch = checkpoint["epoch"]
+        if start_epoch >= args.epochs:
+            raise ValueError(
+                f"Checkpoint is at epoch {start_epoch}; --epochs must be greater "
+                "to continue training."
+            )
+        model.load_state_dict(checkpoint["model_state_dict"])
+        optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
+        scaler.load_state_dict(checkpoint["scaler_state_dict"])
+        scheduler.load_state_dict(checkpoint["scheduler_state_dict"])
+
+        train_losses = list(checkpoint.get("train_losses", []))
+        val_losses = list(checkpoint.get("val_losses", []))
+        saved_best_state = checkpoint.get("best_encoder_state")
+        if saved_best_state is not None:
+            best_encoder_state = {
+                key: value.detach().cpu().clone()
+                for key, value in saved_best_state.items()
+            }
+            best_val_loss = checkpoint["best_val_loss"]
+            best_epoch = checkpoint["best_epoch"]
+        else:
+            best_encoder_state = {
+                key: value.detach().cpu().clone()
+                for key, value in model.encoder.state_dict().items()
+            }
+            if val_losses:
+                best_val_loss = val_losses[-1]
+                best_epoch = start_epoch
+
+        if checkpoint.get("checkpoint_version", 0) < 1:
+            scheduler.step()
+
+        print(f"Resuming from epoch {start_epoch} using {args.resume}")
+
+    print(
+        f"Starting FCMAE pretraining from epoch {start_epoch + 1} "
+        f"to {args.epochs}..."
+    )
+    for epoch in range(start_epoch, args.epochs):
         train_loss = train_epoch(
             model,
             train_loader,
@@ -178,9 +242,15 @@ def main():
                 for key, value in model.encoder.state_dict().items()
             }
 
+        scheduler.step()
+
         if (epoch + 1) % 50 == 0:
+            checkpoint_path = output.with_name(
+                f"{output.stem}_epoch{epoch + 1}.pt"
+            )
             torch.save(
                 {
+                    "checkpoint_version": 1,
                     "epoch": epoch + 1,
                     "model_state_dict": model.state_dict(),
                     "optimizer_state_dict": optimizer.state_dict(),
@@ -188,12 +258,13 @@ def main():
                     "scheduler_state_dict": scheduler.state_dict(),
                     "train_losses": train_losses,
                     "val_losses": val_losses,
+                    "best_encoder_state": best_encoder_state,
+                    "best_val_loss": best_val_loss,
+                    "best_epoch": best_epoch,
                 },
-                output.with_suffix(f"_checkpoint.pt"),
+                checkpoint_path,
             )
-            print(f"Saved checkpoint to {output.with_suffix(f'_checkpoint.pt')}")
-
-        scheduler.step()
+            print(f"Saved checkpoint to {checkpoint_path}")
 
     encoder_output = output.with_suffix(".pt")
     encoder_output.parent.mkdir(parents=True, exist_ok=True)
