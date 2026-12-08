@@ -33,6 +33,7 @@ def main():
     parser.add_argument("--embed_dim", type=int, default=192)
     parser.add_argument("--depth", type=int, default=12)
     parser.add_argument("--num_heads", type=int, default=3)
+    parser.add_argument("--drop_path_rate", type=float, default=0.1)
     parser.add_argument("--mask_ratio", type=float, default=0.75)
     parser.add_argument("--decoder_embed_dim", type=int, default=256)
     parser.add_argument("--decoder_depth", type=int, default=4)
@@ -57,6 +58,8 @@ def main():
         parser.error("--crop must be at least twice --patch_size")
     if args.crop % args.patch_size:
         parser.error("--crop must be a multiple of --patch_size")
+    if not 0.0 <= args.drop_path_rate < 1.0:
+        parser.error("--drop_path_rate must be in [0, 1)")
     if not 0.0 < args.scale_min <= args.scale_max:
         parser.error("Scale bounds must satisfy 0 < --scale_min <= --scale_max")
 
@@ -80,6 +83,7 @@ def main():
         embed_dim=args.embed_dim,
         depth=args.depth,
         num_heads=args.num_heads,
+        drop_path_rate=args.drop_path_rate,
         mask_ratio=args.mask_ratio,
         decoder_embed_dim=args.decoder_embed_dim,
         decoder_depth=args.decoder_depth,
