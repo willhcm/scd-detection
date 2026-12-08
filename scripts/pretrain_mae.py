@@ -25,8 +25,8 @@ def train_epoch(
     device,
     amp_enabled,
     progress=False,
-    progress_desc="Training",
-):
+    progress_desc="Training"):
+
     model.train()
     total_loss = 0.0
     batches = 0
@@ -177,6 +177,21 @@ def main():
                 key: value.detach().cpu().clone()
                 for key, value in model.encoder.state_dict().items()
             }
+
+        if epoch // 50 == 0:
+            torch.save(
+                {
+                    "epoch": epoch + 1,
+                    "model_state_dict": model.state_dict(),
+                    "optimizer_state_dict": optimizer.state_dict(),
+                    "scaler_state_dict": scaler.state_dict(),
+                    "scheduler_state_dict": scheduler.state_dict(),
+                    "train_losses": train_losses,
+                    "val_losses": val_losses,
+                },
+                output.with_suffix(f"_checkpoint.pt"),
+            )
+            print(f"Saved checkpoint to {output.with_suffix(f'_checkpoint.pt')}")
 
         scheduler.step()
 
