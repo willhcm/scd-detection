@@ -713,6 +713,8 @@ class DatasetRefiner():
                 continue
 
             with np.load(path, allow_pickle=True) as tile:
+                if not tile['positive']:
+                    continue
                 self._view_tile(tile)
 
             answer = input(

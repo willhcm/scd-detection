@@ -183,12 +183,11 @@ def collate_images(batch):
 
 
 class Pretrainer:
-    def __init__(self, model, optimizer, device, log_every=10, patience=None):
+    def __init__(self, model, optimizer, device, log_every=10):
         self.model = model.to(device)
         self.optimizer = optimizer
         self.device = device
         self.log_every = log_every
-        self.patience = patience
         self.train_losses = []
         self.val_losses = []
         self.best_val_loss = float("inf")
@@ -215,7 +214,6 @@ class Pretrainer:
         return running / num_batches
 
     def pretrain(self, dataloader, epochs, scheduler, val_dataloader=None):
-        bad_epochs = 0
 
         print(f"Starting pretraining for {epochs} epochs on {self.device}")
         for epoch in range(epochs):
@@ -255,16 +253,7 @@ class Pretrainer:
                         key: value.detach().cpu().clone()
                         for key, value in self.model.encoder.state_dict().items()
                     }
-                    bad_epochs = 0
                     print(f"New best encoder at epoch {self.best_epoch}")
-                else:
-                    bad_epochs += 1
-                if self.patience is not None and bad_epochs >= self.patience:
-                    print(
-                        f"Early stopping after {epoch + 1} epochs "
-                        f"with no validation improvement for {bad_epochs} epochs"
-                    )
-                    break
             else:
                 print(
                     f"Epoch {epoch + 1}/{epochs} - "
@@ -436,54 +425,27 @@ def build_weighted_sampler(dataset, num_samples=None):
 class DEMPretrainDataset(MaskRCNNDataset):
     def __init__(
         self,
-        root=None,
+        paths,
         norm_stats=None,
         crop=512,
         length=20000,
         scale_range=(0.5, 2),
         max_nodata=0.05,
-        augment=True,
-        raster_paths=None,
-        split=None,
-        prepared_paths=None,
-    ):
+        augment=True):
+
         self.crop = crop
         self.length = length
         self.scale_range = scale_range
         self.max_nodata = max_nodata
         self.coordinate_stride = crop
         self._src = {}
-        self.prepared_mode = root is not None
-        if self.prepared_mode:
-            paths = (
-                prepared_tile_paths(root, split=split)
-                if prepared_paths is None
-                else prepared_paths
+        self.paths = paths
+
+        if norm_stats is None:
+            raise ValueError(
+                "norm_stats are required for prepared-tile pretraining"
             )
-            if norm_stats is None:
-                raise ValueError(
-                    "norm_stats are required for prepared-tile pretraining"
-                )
-            super().__init__(paths, norm_stats, augment=augment)
-        else:
-            if raster_paths is None:
-                raise ValueError("Provide either a prepared root or raster_paths")
-            if norm_stats is None:
-                raise ValueError("norm_stats are required for raw-raster pretraining")
-            super().__init__(raster_paths, norm_stats, augment=augment)
-            self.all_coordinates = {
-                path: self.possible_coordinates(path) for path in self.paths
-            }
-            empty_paths = [
-                path for path, coordinates in self.all_coordinates.items()
-                if not coordinates
-            ]
-            if empty_paths:
-                raise ValueError(
-                    "Could not generate tile coordinates for these rasters: "
-                    + ", ".join(map(str, empty_paths))
-                )
-            self.sample_paths = self._balanced_path_schedule()
+        super().__init__(paths, norm_stats, augment=augment)
 
     def __len__(self):
         return len(self.paths) if self.prepared_mode else self.length
@@ -495,31 +457,6 @@ class DEMPretrainDataset(MaskRCNNDataset):
         if path not in self._src:
             self._src[path] = rasterio.open(path)
         return self._src[path]
-
-    def possible_coordinates(self, path):
-        full = self.crop + 2 * PAD
-        with rasterio.open(path) as src:
-            min_window = min(full, src.height, src.width)
-            row_start = min_window / 2
-            col_start = min_window / 2
-            max_row = src.height - row_start
-            max_col = src.width - col_start
-
-        def centers(start, limit):
-            values = []
-            center = start
-            while center <= limit:
-                values.append(center)
-                center += self.coordinate_stride
-            if not values or values[-1] != limit:
-                values.append(limit)
-            return values
-
-        return [
-            (row, col)
-            for row in centers(row_start, max_row)
-            for col in centers(col_start, max_col)
-        ]
 
     def _balanced_path_schedule(self):
         paths = list(self.all_coordinates)
@@ -535,105 +472,18 @@ class DEMPretrainDataset(MaskRCNNDataset):
         random.shuffle(path_schedule)
         return path_schedule
 
-    def _generate_tile(self, path, row, col):
-        src = self._open(path)
-        res0 = abs(src.transform.a) # metres per pixel in x direction
-        full = self.crop + 2 * PAD
-        center_row = row
-        center_col = col
-        max_size = int(2 * min(
-            center_row,
-            src.height - center_row,
-            center_col,
-            src.width - center_col))
-
-        # resolution augmentation (real, physical) is done by scaling the crop size, not the DEM itself.
-        lo, hi = np.log(self.scale_range[0]), np.log(self.scale_range[1]) # log scale range,  
-        f = np.exp(random.uniform(lo, hi)) if self.augment else 1.0
-        f = min(f, max_size / full)
-        size = max(1, min(max_size, int(round(full * f)))) # reads (size x size) window from raster
-        row = int(round(center_row - size / 2))
-        col = int(round(center_col - size / 2))
-
-        window = Window(col, row, size, size)
-        arr = src.read(1, window=window, masked=True)
-
-        if np.ma.getmaskarray(arr).mean() > self.max_nodata:
-            return None
-
-        dem = arr.filled(np.nan).astype(np.float32)
-        ok = np.isfinite(dem)
-        if not ok.any():
-            return None
-        dem[~ok] = np.median(dem[ok])
-
-        if size != full: # image is resized to (full x full) for the band derivation but the physical resolution is preserved in the res output.
-            if src.crs is not None:
-                source_transform = src.window_transform(window)
-                destination_transform = source_transform * Affine.scale(
-                    size / full,
-                    size / full,
-                )
-                resized = np.empty((full, full), dtype=np.float32)
-                reproject(
-                    source=dem,
-                    destination=resized,
-                    src_transform=source_transform,
-                    src_crs=src.crs,
-                    dst_transform=destination_transform,
-                    dst_crs=src.crs,
-                    resampling=Resampling.cubic,
-                )
-                dem = resized
-            else:
-                interpolation = (
-                    cv2.INTER_AREA if size > full else cv2.INTER_LINEAR
-                )
-                dem = cv2.resize(
-                    dem,
-                    (full, full),
-                    interpolation=interpolation,
-                )
-
-        res = res0 * size / full # spacing after resize.
-        bands = derive_dem_bands(dem, sigma_px=12)[:, PAD:-PAD, PAD:-PAD]
-        return bands, res
-
     def __getitem__(self, idx):
-        if self.prepared_mode:
-            path = self.paths[idx]
-            with np.load(path, allow_pickle=False) as archive:
-                image, res = _prepared_tile_values(archive)
-            if image.ndim != 3 or image.shape[0] != len(LAYERS):
-                raise ValueError(
-                    f"Expected {len(LAYERS)} DEM bands in {path}, got {image.shape}"
-                )
-            if not np.isfinite(res) or res <= 0:
-                raise ValueError(f"Invalid resolution in {path}: {res}")
-        else:
-            path = self.sample_paths[idx]
-            coordinates = self.all_coordinates[path]
-            row, col = random.choice(coordinates)
-            fallback_coordinates = random.sample(
-                coordinates,
-                min(19, len(coordinates)),
+            
+        path = self.paths[idx]
+        with np.load(path, allow_pickle=False) as archive:
+            image, res = _prepared_tile_values(archive)
+        if image.ndim != 3 or image.shape[0] != len(LAYERS):
+            raise ValueError(
+                f"Expected {len(LAYERS)} DEM bands in {path}, got {image.shape}"
             )
-            candidates = [
-                (row, col),
-                *(coord for coord in fallback_coordinates if coord != (row, col)),
-            ]
-
-            for candidate_row, candidate_col in candidates:
-                sample = self._generate_tile(path, candidate_row, candidate_col)
-                if sample is not None:
-                    image, res = sample
-                    break
-            else:
-                raise RuntimeError(
-                    f"No valid crop found in {path} after trying "
-                    f"{len(candidates)} coordinates; check nodata / paths"
-                )
-
+        if not np.isfinite(res) or res <= 0:
+            raise ValueError(f"Invalid resolution in {path}: {res}")
+            
         li = {n: i for i, n in enumerate(LAYERS)}
         idxs = list(range(len(LAYERS)))
 

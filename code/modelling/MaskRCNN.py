@@ -22,6 +22,12 @@ from tqdm.auto import tqdm
 from modelling.helpers import calculate_hillshade
 from modelling.ViT import ViTBackboneBody, ViTEncoder
 
+from functools import partial
+from torchvision.models.detection.rpn import RPNHead
+from torchvision.models.detection.faster_rcnn import FastRCNNConvFCHead
+from torchvision.models.detection.mask_rcnn import MaskRCNNHeads
+
+
 _BANDS_TO_LOAD = ['DEM', 'DEM_SLOPE', 'RR', 'LAPLACE']
 
 # ChatGPT assistance with FiLM encodings for resolution
@@ -129,8 +135,8 @@ class ViTFPN(nn.Module):
         embed_dim=192,
         depth=12,
         num_heads=3,
-        drop_path_rate=0.0,
-    ):
+        drop_path_rate=0.1):
+
         super().__init__()
         self.body = ViTBackboneBody(
             ViTEncoder(
@@ -169,7 +175,7 @@ class MaskRCNN(nn.Module):
         vit_embed_dim=192,
         vit_depth=12,
         vit_num_heads=3,
-        vit_drop_path_rate=0.0):
+        vit_drop_path_rate=0.1):
 
         super().__init__()
 
@@ -185,7 +191,10 @@ class MaskRCNN(nn.Module):
         self.model = maskrcnn_resnet50_fpn(
             weights=weights,
             weights_backbone="DEFAULT" if pretrained else None)
-
+        
+        self.model.transform.min_size = 512
+        self.model.transform.min_size = 512
+        
         self.in_channels = 4
         self.backbone_name = backbone_name
 
@@ -214,10 +223,30 @@ class MaskRCNN(nn.Module):
         self.model.transform.image_std = [1.0] * self.in_channels
         self._replace_heads(num_classes)
 
+        if not pretrained:
+            self._upgrade_heads()
+
         # multiplies each named loss the model returns
         self.loss_weights = loss_weights or {}
 
         self.set_training_stage(stage=1)
+
+    def _upgrade_heads(self):
+        gn = partial(nn.GroupNorm, 32)
+        rpn = self.model.rpn
+        num_anchors = rpn.head.cls_logits.out_channels
+
+        # two convs in the RPN head instead of one
+        rpn.head = RPNHead(256, num_anchors, conv_depth=2)
+
+        # four conv+norm layers, then one fc, in the box head
+        self.model.roi_heads.box_head = FastRCNNConvFCHead(
+            (256, 7, 7), [256] * 4, [1024], norm_layer=gn
+        )
+
+        # normalised mask head
+        self.model.roi_heads.mask_head = MaskRCNNHeads(256, [256] * 4, 1, norm_layer=gn)
+        
 
     def backbone_stage_modules(self):
         body = self.model.backbone.body
@@ -255,7 +284,14 @@ class MaskRCNN(nn.Module):
         Stage 2: Unfreeze FPN.
         Stage 3: Unfreeze layer4 of the ResNet backbone.
         Stage 4: Unfreeze layer3 of the ResNet backbone.
+        Stage 5: Unfreeze all layers of the backbone.
+        For ViT, all layers are trainable from the start.
         """
+
+        if stage == 'ViT':
+            for p in self.model.parameters():
+                p.requires_grad = True
+            return
 
         if not self.pretrained:
             pass
@@ -287,13 +323,9 @@ class MaskRCNN(nn.Module):
             unfreeze.append("layer4")
         if stage >= 4:
             unfreeze.append("layer3")
-        if stage > 4:
-            unfreeze.extend(("layer2", "layer1", "conv1"))
-        stage_modules = self.backbone_stage_modules()
-        for name in unfreeze:
-            for module in stage_modules[name]:
-                for parameter in module.parameters():
-                    parameter.requires_grad = True
+        if stage >= 5:
+            for parameter in self.model.parameters():
+                parameter.requires_grad = True
 
     def _replace_input_conv(self, in_channels):
         """
@@ -535,7 +567,9 @@ class MaskRCNNDataset(Dataset):
             elif band == 'LAPLACE':
                 laplace = (laplace - median) / iqr
 
-        return np.stack([dem_rel, slope, rr, laplace], axis=0).astype(np.float32)
+        out = np.stack([dem_rel, slope, rr, laplace], axis=0)
+        return np.clip(out, -20, 20).astype(np.float32)
+
 
     def __getitem__(self, idx):
         path = self.paths[idx]

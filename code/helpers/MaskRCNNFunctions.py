@@ -1,9 +1,14 @@
 import numpy as np
-from scipy.ndimage import label, center_of_mass 
 import torch
 from collections import defaultdict
 import math
-
+import sys
+import torch.nn as nn
+from pathlib import Path
+from torch.nn.modules.batchnorm import _BatchNorm
+CODE_DIR = Path("../../../code").resolve()
+sys.path.insert(0, str(CODE_DIR))
+from modelling.ViT import DropPath
 from torchvision.ops import box_iou
 
 # AI assistance with:
@@ -311,38 +316,55 @@ def apply_training_stage(model, optimizer, stage):
             f"trainable={n_trainable:,}"
         )
 
+
+_NOISY = (_BatchNorm, nn.Dropout, nn.MultiheadAttention, DropPath)
+
+
 @torch.no_grad()
 def val_loss(model, loader, device):
+    """Validation loss, computed in train mode so the detector returns losses.
+
+    BatchNorm, dropout and drop path are switched to eval so validation
+    doesn't touch running stats or add noise.
     """
-    Computes the validation loss for a given model and data loader.
-    """
+    device = torch.device(device)
+    non_blocking = device.type == "cuda"
+    was_training = model.training
+
     model.train()
-    non_blocking = torch.device(device).type == "cuda"
+    for m in model.modules():
+        if isinstance(m, _NOISY):
+            m.eval()
+
+    fork_devices = [device.index or 0] if device.type == "cuda" else []
     total, n = 0.0, 0
     parts = {}
-    for imgs, targets in loader:
-        imgs = [
-            i.to(device, non_blocking=non_blocking)
-            for i in imgs
-        ]
-        resolutions = torch.stack([t["resolution"] for t in targets]).to(
-            device,
-            non_blocking=non_blocking,
-        )
-        targets = [
-            {
-                k: v.to(device, non_blocking=non_blocking)
-                for k, v in t.items()
-            }
-            for t in targets
-        ]
-        losses = model(imgs, resolutions, targets)
-        total += sum(losses.values()).item() * len(imgs)
-        n += len(imgs)
-        for k, v in losses.items():
-            parts[k] = parts.get(k, 0.0) + v.item() * len(imgs)
-    return total / n, {k: v / n for k, v in parts.items()}
 
+    try:
+        with torch.random.fork_rng(devices=fork_devices):
+            torch.manual_seed(0)
+            for imgs, targets in loader:
+                imgs = [i.to(device, non_blocking=non_blocking) for i in imgs]
+                resolutions = torch.stack(
+                    [t["resolution"] for t in targets]
+                ).to(device, non_blocking=non_blocking)
+                targets = [
+                    {k: v.to(device, non_blocking=non_blocking) for k, v in t.items()}
+                    for t in targets
+                ]
+
+                losses = model(imgs, resolutions, targets)
+                bs = len(imgs)
+                total += sum(losses.values()).item() * bs
+                n += bs
+                for k, v in losses.items():
+                    parts[k] = parts.get(k, 0.0) + v.item() * bs
+    finally:
+        model.train(was_training)
+
+    if n == 0:
+        raise RuntimeError("Validation loader is empty")
+    return total / n, {k: v / n for k, v in parts.items()}
 
 
 def stage_lr(stage, name, frac, final_scale=0.1):

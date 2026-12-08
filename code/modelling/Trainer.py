@@ -32,6 +32,36 @@ import copy
 from tqdm import tqdm
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
+import re
+
+def vit_param_groups(model, depth, backbone_lr, head_lr, decay=0.9, weight_decay=1e-4):
+    encoder = model.model.backbone.body.encoder
+    encoder_ids = {id(p) for p in encoder.parameters()}
+    block_re = re.compile(r"blocks\.(\d+)\.")
+
+    groups = {}
+
+    def add(params_key, lr, wd, name, p):
+        g = groups.setdefault(params_key, {"params": [], "lr": lr, "weight_decay": wd})
+        g["params"].append(p)
+
+    for name, p in encoder.named_parameters():
+        if not p.requires_grad:
+            continue
+        m = block_re.search(name)
+        if m:
+            layer = int(m.group(1)) + 1
+        elif name.startswith(("patch_embed", "pos_embed", "cls_token")):
+            layer = 0
+        else:
+            layer = depth + 1
+        lr = backbone_lr * decay ** (depth + 1 - layer)
+        wd = 0.0 if (p.ndim == 1 or name.endswith(".bias")) else weight_decay
+        add((layer, wd), lr, wd, name, p)
+
+    rest = [p for p in model.parameters() if id(p) not in encoder_ids and p.requires_grad]
+    return list(groups.values()) + [{"params": rest, "lr": head_lr, "weight_decay": weight_decay}]
+
 class Trainer():
     """Train the Mask R-CNN detector from tiled ``.npz`` training data.
 
@@ -53,8 +83,8 @@ class Trainer():
         vit_embed_dim=192,
         vit_depth=12,
         vit_num_heads=3,
-        vit_drop_path_rate=0.0,
-    ):
+        vit_drop_path_rate=0.1):
+
         """Create a trainer and connect it to a dataset wrapper.
 
         Parameters
@@ -207,7 +237,7 @@ class Trainer():
         pixel_f1s = []
         old_f1s = []
         bbox_ious = []
-        patience = epochs if finetune_vit else 20
+        patience = epochs if finetune_vit else 30
         bad_epochs = 0
         best_loss = float("inf")
         best_state = None
@@ -217,27 +247,12 @@ class Trainer():
         real_object_diameters = []
 
         if finetune_vit:
-            model.set_training_stage(stage=5)
-            backbone_parameters = list(model.model.backbone.parameters())
-            backbone_parameter_ids = {id(parameter) for parameter in backbone_parameters}
-            head_parameters = [
-                parameter
-                for parameter in model.parameters()
-                if id(parameter) not in backbone_parameter_ids
-            ]
-            optimizer = torch.optim.AdamW(
-                [
-                    {"params": backbone_parameters, "lr": backbone_lr},
-                    {"params": head_parameters, "lr": head_lr},
-                ],
-                weight_decay=1e-4,
-            )
-            scheduler = torch.optim.lr_scheduler.LambdaLR(
-                optimizer,
-                lr_lambda=lambda epoch: 0.01 + 0.99 * 0.5 * (
-                    1 + np.cos(np.pi * epoch / epochs)
-                ),
-            )
+            model.set_training_stage(stage='ViT')
+            optimizer = torch.optim.AdamW(vit_param_groups(model, self.vit_depth, backbone_lr, head_lr, decay=0.9, weight_decay=0.1))
+            warmup = torch.optim.lr_scheduler.LinearLR(optimizer, start_factor=0.01, total_iters=1)
+            cosine = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs - 2, eta_min=1e-6)
+            scheduler = torch.optim.lr_scheduler.SequentialLR(optimizer, [warmup, cosine], milestones=[2])
+            
         elif model.pretrained:
             current_stage = 1
             stage_start = {1: 0, 2: 35, 3: 60, 4: 80, 5: 100}
@@ -255,7 +270,7 @@ class Trainer():
             scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
                 optimizer,
                 T_max=epochs,
-                eta_min=1e-7,
+                eta_min=1e-6,
             )
 
         for epoch in range(epochs):

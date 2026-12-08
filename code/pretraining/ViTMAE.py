@@ -19,8 +19,8 @@ class ViTMAE(nn.Module):
         mask_ratio=0.6,
         decoder_embed_dim=256,
         decoder_depth=4,
-        norm_pix_loss=True,
-    ):
+        norm_pix_loss=True):
+        
         super().__init__()
         if decoder_embed_dim < 1:
             raise ValueError("decoder_embed_dim must be positive.")

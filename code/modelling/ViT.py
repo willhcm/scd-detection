@@ -21,8 +21,8 @@ class DropPath(nn.Module):
 
 
 class DropPathTransformerEncoderLayer(nn.TransformerEncoderLayer):
-    def __init__(self, *args, drop_path_rate=0.0, **kwargs):
-        super().__init__(*args, **kwargs)
+    def __init__(self, *args, drop_path_rate=0.0, dropout=0.0, **kwargs):
+        super().__init__(*args, dropout=dropout, **kwargs)
         self.drop_path_attention = DropPath(drop_path_rate)
         self.drop_path_mlp = DropPath(drop_path_rate)
 
@@ -67,10 +67,9 @@ def run_windowed(block, tokens, grid_size, window):
     x = window_unpartition(x, window, batch, H, W)[:, :h, :w]
     return x.reshape(batch, h * w, channels)
 
-
 class ViTEncoder(nn.Module):
-    """Plain ViT. Windowed attention everywhere except the blocks at d/4, d/2, 3d/4, d,
-    which attend globally and are the ones whose outputs get returned."""
+    """Plain ViT with windowed attention, except at the four tap blocks
+    (d/4, 2d/4, 3d/4, d) which attend globally and are returned as feature maps."""
 
     def __init__(
         self,
@@ -80,22 +79,16 @@ class ViTEncoder(nn.Module):
         embed_dim=192,
         depth=12,
         num_heads=3,
-        window_size=14,
+        window_size=16,
         drop_path_rate=0.0,
     ):
         super().__init__()
-        if in_channels < 1 or patch_size < 1 or image_size < 1:
-            raise ValueError("in_channels, image_size, and patch_size must be positive")
         if image_size % patch_size:
             raise ValueError("image_size must be divisible by patch_size")
-        if embed_dim < 1 or num_heads < 1:
-            raise ValueError("embed_dim and num_heads must be positive")
         if embed_dim % num_heads:
             raise ValueError("embed_dim must be divisible by num_heads")
         if depth < 4 or depth % 4:
             raise ValueError("depth must be a positive multiple of 4")
-        if window_size < 1:
-            raise ValueError("window_size must be positive")
         if not 0.0 <= drop_path_rate < 1.0:
             raise ValueError("drop_path_rate must be in [0, 1)")
 
@@ -117,11 +110,18 @@ class ViTEncoder(nn.Module):
                 activation="gelu",
                 batch_first=True,
                 norm_first=True,
+                layer_norm_eps=1e-6,
                 drop_path_rate=drop_path_rate * i / max(depth - 1, 1),
             )
             for i in range(depth)
         )
-        self.norm = nn.LayerNorm(embed_dim)
+
+        # self.norm is the final norm used in pretraining. tap_norms cover the
+        # three intermediate taps, so every returned map is normalised.
+        self.norm = nn.LayerNorm(embed_dim, eps=1e-6)
+        self.tap_norms = nn.ModuleList(
+            nn.LayerNorm(embed_dim, eps=1e-6) for _ in range(3)
+        )
         nn.init.trunc_normal_(self.pos_embed, std=0.02)
 
     def patch_tokens(self, images):
@@ -151,7 +151,7 @@ class ViTEncoder(nn.Module):
         return tokens.transpose(1, 2).reshape(tokens.shape[0], self.embed_dim, *grid_size)
 
     def encode_tokens(self, tokens):
-        # Masked sequences are not a complete grid, so each block uses global attention.
+        # used by MAE: visible tokens only, so no grid and global attention
         for block in self.blocks:
             tokens = self.run_block(block, tokens, grid_size=None, window=0)
         return self.norm(tokens)
@@ -160,38 +160,36 @@ class ViTEncoder(nn.Module):
         tokens, grid_size = self.patch_tokens(images)
         tokens = tokens + self.position_embeddings(grid_size, tokens.device, tokens.dtype)
 
-        taps = []
+        maps = []
         for i, block in enumerate(self.blocks):
             is_global = i in self.global_blocks
             tokens = self.run_block(block, tokens, grid_size, 0 if is_global else self.window_size)
             if is_global:
-                taps.append(tokens)
-        taps[-1] = self.norm(taps[-1])
-        return [self.to_map(t, grid_size) for t in taps]
+                k = len(maps)
+                norm = self.tap_norms[k] if k < 3 else self.norm
+                maps.append(self.to_map(norm(tokens), grid_size))
+        return maps
 
 
 class ViTBackboneBody(nn.Module):
-    """Takes the four tapped feature maps and rescales them to strides 4/8/16/32
-    (for patch size 16) so they can go straight into an FPN."""
+    """Rescales the four tapped maps to strides 4/8/16/32 for the FPN."""
 
     def __init__(self, encoder=None):
         super().__init__()
         self.encoder = ViTEncoder() if encoder is None else encoder
         c = self.encoder.embed_dim
         self.out_channels = c
-        self.levels = nn.ModuleList(
-            [
-                nn.Sequential(
-                    nn.ConvTranspose2d(c, c, 2, stride=2),
-                    nn.BatchNorm2d(c),
-                    nn.GELU(),
-                    nn.ConvTranspose2d(c, c, 2, stride=2),
-                ),
+        self.levels = nn.ModuleList([
+            nn.Sequential(
                 nn.ConvTranspose2d(c, c, 2, stride=2),
-                nn.Identity(),
-                nn.MaxPool2d(2, stride=2),
-            ]
-        )
+                nn.GroupNorm(32, c),
+                nn.GELU(),
+                nn.ConvTranspose2d(c, c, 2, stride=2),
+            ),
+            nn.ConvTranspose2d(c, c, 2, stride=2),
+            nn.Identity(),
+            nn.MaxPool2d(2, stride=2),
+        ])
 
     def forward(self, images):
         maps = self.encoder(images)
