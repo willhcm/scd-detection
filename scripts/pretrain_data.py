@@ -32,7 +32,7 @@ def build_pretraining_loaders(args, output):
     val_dataset = DEMPretrainDataset(paths=val_paths, norm_stats=norm_stats, augment=False)
     
     train_sampler = (build_weighted_sampler(train_dataset, num_samples=len(train_dataset)) if sample else None)
-    
+
     loader_options = {
         "batch_size": args.batch_size,
         "num_workers": args.workers,
@@ -45,10 +45,11 @@ def build_pretraining_loaders(args, output):
         if train_sampler is not None
         else {"shuffle": True}
     )
-    train_loader = DataLoader(train_dataset, **train_loader_options, **loader_options)
+    train_loader = DataLoader(train_dataset, prefetch_factor=4, **train_loader_options, **loader_options,)
     val_loader = DataLoader(
         val_dataset,
+        prefetch_factor=4,
         shuffle=False,
-        **loader_options,
+        **loader_options
     )
     return train_loader, val_loader, norm_stats
