@@ -140,6 +140,21 @@ def main():
                 key: value.detach().cpu().clone()
                 for key, value in model.encoder.state_dict().items()}
 
+        if (epoch + 1) % 50 == 0:
+            torch.save(
+                {
+                    "epoch": epoch + 1,
+                    "model_state_dict": model.state_dict(),
+                    "optimizer_state_dict": optimizer.state_dict(),
+                    "scaler_state_dict": scaler.state_dict(),
+                    "scheduler_state_dict": scheduler.state_dict(),
+                    "train_losses": train_losses,
+                    "val_losses": val_losses,
+                },
+                output.with_suffix(f"_epoch{epoch + 1}.pt"),
+            )
+            print(f"Saved checkpoint to {output.with_suffix(f'_epoch{epoch + 1}.pt')}")
+            
         scheduler.step()
 
     if best_encoder_state is None:

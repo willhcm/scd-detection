@@ -178,7 +178,7 @@ def main():
                 for key, value in model.encoder.state_dict().items()
             }
 
-        if epoch // 50 == 0:
+        if (epoch + 1) % 50 == 0:
             torch.save(
                 {
                     "epoch": epoch + 1,
