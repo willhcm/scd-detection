@@ -93,7 +93,8 @@ def read_tile(src, col, row, foot, full, scale):
     return arr.astype("float32").filled(np.nan)
 
 
-def process_tile(job, path, scale, res, foot, full, tile_size, sigma_px, out_dir):
+
+def process_tile(job, path, scale, res, foot, full, tile_size, sigma_px, out_dir, max_zero=0.25):
     split, c, r = job
     src = get_src(path)
 
@@ -101,6 +102,8 @@ def process_tile(job, path, scale, res, foot, full, tile_size, sigma_px, out_dir
     if np.isnan(tile).any():
         return None
 
+    if np.mean(tile[PAD:-PAD, PAD:-PAD] == 0) > max_zero:
+        return None
     bands = derive_dem_bands(tile, sigma_px=sigma_px)
     out = bands[:, PAD:-PAD, PAD:-PAD]
 
@@ -189,7 +192,7 @@ def write_gpkg(tiles, regions, gpkg):
 
 
 def prepare_dataset(input_dir, output_dir, tile_size, stride_frac, sigma_px,
-                    val_frac, scales, min_res, max_res, workers, use_threads):
+                    max_zero, val_frac, scales, min_res, max_res, workers, use_threads):
     out_dir = Path(output_dir)
     for split in ("train", "val"):
         (out_dir / split).mkdir(parents=True, exist_ok=True)
@@ -235,7 +238,7 @@ def prepare_dataset(input_dir, output_dir, tile_size, stride_frac, sigma_px,
                 res = native * scale
                 fn = partial(process_tile, path=str(p), scale=scale, res=res,
                              foot=full * scale, full=full, tile_size=tile_size,
-                             sigma_px=sigma_px, out_dir=out_dir)
+                             max_zero=max_zero, sigma_px=sigma_px, out_dir=out_dir)
 
                 kept = 0
                 bar = tqdm(total=len(jobs), desc=f"{p.stem} x{scale:g} ({res:g}m)",
@@ -277,6 +280,7 @@ def main():
     ap.add_argument("--max_res", type=float, default=30)
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--use_threads", action="store_true")
+    ap.add_argument("--max_zero", type=float, default=0.25)
     args = ap.parse_args()
     prepare_dataset(**vars(args))
 

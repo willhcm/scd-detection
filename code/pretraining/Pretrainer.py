@@ -227,7 +227,7 @@ class DEMPretrainDataset(MaskRCNNDataset):
         path_schedule.extend(random.sample(paths, remainder))
         random.shuffle(path_schedule)
         return path_schedule
-
+    
     def __getitem__(self, idx):
             
         path = self.paths[idx]
