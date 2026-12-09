@@ -16,6 +16,7 @@ from rasterio.vrt import WarpedVRT
 from rasterio.warp import calculate_default_transform, transform
 from rasterio.windows import Window
 from rasterio.windows import bounds as win_bounds
+from shapely.geometry import box
 from tqdm import tqdm
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -26,6 +27,13 @@ PAD = 48
 MIN_TILES_PER_SCALE = 5
 NATIVE_SHARE = 0.5
 SCALE_TILT = -0.5
+
+LEVELS = {
+    "pretraining": None,
+    "raster": ["raster"],
+    "raster_split": ["raster", "split"],
+    "raster_split_res": ["raster", "split", "scale", "res"],
+}
 
 _local = threading.local()
 
@@ -91,7 +99,7 @@ def process_tile(job, path, scale, res, foot, full, tile_size, sigma_px, out_dir
 
     tile = read_tile(src, c, r, foot, full, scale)
     if np.isnan(tile).any():
-        return False
+        return None
 
     bands = derive_dem_bands(tile, sigma_px=sigma_px)
     out = bands[:, PAD:-PAD, PAD:-PAD]
@@ -102,14 +110,15 @@ def process_tile(job, path, scale, res, foot, full, tile_size, sigma_px, out_dir
     )
     inner = Window(c + PAD * scale, r + PAD * scale,
                    tile_size * scale, tile_size * scale)
+    bounds = win_bounds(inner, src.transform)
     np.savez(out_dir / split / name,
              data=out,
              raster=Path(path).name,
              res=res,
              scale=scale,
              crs=src.crs.to_string(),
-             bounds=win_bounds(inner, src.transform))
-    return True
+             bounds=bounds)
+    return bounds
 
 
 def scale_shares(scales):
@@ -165,10 +174,18 @@ def plan_split(split, rect, scales, full, tile_size, stride_frac):
         keep.remove(max(short, key=lambda s: (abs(math.log(s)), s)))
     return {}
 
+
 def bounds_to_dms(bounds, crs, target_crs=CRS.from_epsg(4326)):
     left, bottom, right, top = bounds
     longitudes, latitudes = transform(crs, target_crs, [left, right], [bottom, top])
     return (longitudes[0], latitudes[0], longitudes[1], latitudes[1])
+
+
+def write_gpkg(tiles, regions, gpkg):
+    for layer, keys in LEVELS.items():
+        merged = tiles.dissolve(by=keys, aggfunc={"n_tiles": "sum"})
+        merged.reset_index(drop=keys is None).to_file(gpkg, layer=layer, driver="GPKG")
+    regions.to_file(gpkg, layer="regions", driver="GPKG")
 
 
 def prepare_dataset(input_dir, output_dir, tile_size, stride_frac, sigma_px,
@@ -178,19 +195,18 @@ def prepare_dataset(input_dir, output_dir, tile_size, stride_frac, sigma_px,
         (out_dir / split).mkdir(parents=True, exist_ok=True)
     full = tile_size + 2 * PAD
 
-    all_bounds = []
+    gpkg = out_dir / "regions.gpkg"
+    gpkg.unlink(missing_ok=True)
+    regions, all_tiles = [], []
 
     Pool = ThreadPoolExecutor if use_threads else ProcessPoolExecutor
     with Pool(max_workers=workers) as pool:
         for p in sorted(Path(input_dir).glob("*.tif")):
             with rasterio.open(p) as src:
-                _, dst_transform, width, height = projected_grid(src)
+                target_crs, dst_transform, width, height = projected_grid(src)
                 native = np.ceil(math.sqrt(abs(dst_transform.a * dst_transform.e))) # ceil resolution in meters. physical precision not required.
-                bounds = src.bounds
-
-                crs = src.crs
-                dms = bounds_to_dms(bounds, crs)
-                all_bounds.append((p.name, dms, native))
+                regions.append(dict(raster=p.name, native_res=native,
+                                    geometry=box(*bounds_to_dms(src.bounds, src.crs))))
 
             split_x = width * (1 - val_frac)
             rects = {"train": (0, 0, split_x, height),
@@ -214,6 +230,7 @@ def prepare_dataset(input_dir, output_dir, tile_size, stride_frac, sigma_px,
                 for scale, jobs in plan.items():
                     chosen.setdefault(scale, []).extend(jobs)
 
+            tiles = []
             for scale, jobs in sorted(chosen.items()):
                 res = native * scale
                 fn = partial(process_tile, path=str(p), scale=scale, res=res,
@@ -223,22 +240,28 @@ def prepare_dataset(input_dir, output_dir, tile_size, stride_frac, sigma_px,
                 kept = 0
                 bar = tqdm(total=len(jobs), desc=f"{p.stem} x{scale:g} ({res:g}m)",
                            unit="tile", leave=False)
-                for ok in pool.map(fn, jobs, chunksize=8):
-                    kept += ok
+                for (split, c, r), b in zip(jobs, pool.map(fn, jobs, chunksize=8)):
                     bar.update()
+                    if b is None:
+                        continue
+                    kept += 1
                     bar.set_postfix(kept=kept)
+                    tiles.append(dict(raster=p.name, split=split, scale=scale,
+                                      res=res, n_tiles=1, geometry=box(*b)))
                 bar.close()
 
                 tqdm.write(f"{p.name} x{scale:g} ({res:g}m): "
                            f"{kept}/{len(jobs)} tiles saved")
 
-    polygons = []
-    for name, dms, native in all_bounds:
-        polygon = geopandas.GeoSeries([geopandas.box(*dms)], crs=CRS.from_epsg(4326), name=name)
-        polygons.append(polygon)
+            if tiles:
+                all_tiles.append(
+                    geopandas.GeoDataFrame(tiles, crs=target_crs).to_crs(4326))
 
-    regions = geopandas.GeoDataFrame(pd.concat(polygons, ignore_index=True), crs=CRS.from_epsg(4326))
-    regions.to_file(out_dir / "regions.gpkg", driver="GPKG")
+    if all_tiles:
+        write_gpkg(pd.concat(all_tiles, ignore_index=True),
+                   geopandas.GeoDataFrame(regions, crs=CRS.from_epsg(4326)),
+                   gpkg)
+
 
 def main():
     ap = argparse.ArgumentParser()
