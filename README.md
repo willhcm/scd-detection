@@ -1,4 +1,4 @@
-# Surface Collapse Depression Detection
+# Subcircular Depression Detection
 
 > **Work in progress:** this is an evolving research codebase, not a packaged
 > or operationally validated product.
