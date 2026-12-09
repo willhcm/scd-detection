@@ -192,9 +192,9 @@ class MaskRCNN(nn.Module):
             weights=weights,
             weights_backbone="DEFAULT" if pretrained else None)
         
-        self.model.transform.min_size = 512
-        self.model.transform.min_size = 512
-        
+        self.model.transform.min_size = (512, )
+        self.model.transform.max_size = 512
+
         self.in_channels = 4
         self.backbone_name = backbone_name
 
