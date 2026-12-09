@@ -4,7 +4,7 @@ import sys
 import threading
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from functools import partial
-from itertools import accumulate, product
+from itertools import product
 from pathlib import Path
 
 import numpy as np
@@ -24,8 +24,7 @@ from helpers.DEMFeatures import derive_dem_bands
 PAD = 48
 MIN_TILES_PER_SCALE = 5
 NATIVE_SHARE = 0.5
-SCALE_TILT = -1.0
-SEED = 0
+SCALE_TILT = -0.5
 
 _local = threading.local()
 
@@ -130,62 +129,40 @@ def grid_jobs(split, x0, x1, y0, y1, foot, step):
     return [(split, float(c), float(r)) for c, r in product(cols, rows)]
 
 
-def tile_quota(available):
-    shares = scale_shares(list(available))
-    has_native = 1.0 in available and len(available) > 1
-    others = [s for s in available if s != 1.0] if has_native else list(available)
+def partition(rect, items):
+    if len(items) == 1:
+        return {items[0][0]: rect}
 
-    quota = {}
-    if has_native:
-        total = min(available[1.0] / NATIVE_SHARE,
-                    sum(available[s] for s in others) / (1 - NATIVE_SHARE))
-        quota[1.0] = int(total * NATIVE_SHARE + 1e-6)
-        pool = int(total * (1 - NATIVE_SHARE) + 1e-6)
+    x0, y0, x1, y1 = rect
+    (scale, weight), rest = items[0], items[1:]
+    frac = weight / sum(w for _, w in items)
+    if x1 - x0 >= y1 - y0:
+        cut = x0 + (x1 - x0) * frac
+        head, tail = (x0, y0, cut, y1), (cut, y0, x1, y1)
     else:
-        pool = sum(available.values())
-
-    open_scales = set(others)
-    while open_scales and pool > 0:
-        weight = sum(shares[s] for s in open_scales)
-        capped = {s for s in open_scales
-                  if available[s] <= pool * shares[s] / weight}
-        if not capped:
-            for s in open_scales:
-                quota[s] = int(pool * shares[s] / weight)
-            break
-        for s in capped:
-            quota[s] = available[s]
-            pool -= available[s]
-        open_scales -= capped
-
-    return {s: quota.get(s, 0) for s in available}
+        cut = y0 + (y1 - y0) * frac
+        head, tail = (x0, y0, x1, cut), (x0, cut, x1, y1)
+    return {scale: head, **partition(tail, rest)}
 
 
-def band_floor(scale, val_width, full, tile_size, stride_frac):
-    foot = full * scale
-    step = tile_size * stride_frac * scale
-    cols = math.ceil((val_width - foot + 1) / step)
-    rows = math.ceil(MIN_TILES_PER_SCALE / cols)
-    return foot + (rows - 1) * step
-
-
-def val_bands(scales, val_width, height, full, tile_size, stride_frac):
-    keep = sorted(s for s in scales if val_width >= full * s)
+def plan_split(split, rect, scales, full, tile_size, stride_frac):
+    keep = sorted(set(scales), key=lambda s: (abs(math.log(s)), s))
     while keep:
-        floors = [band_floor(s, val_width, full, tile_size, stride_frac)
-                  for s in keep]
-        spare = height - sum(floors)
-        if spare >= 0:
-            break
-        keep.pop()
-    if not keep:
-        return {}
+        shares = scale_shares(keep)
+        items = sorted(((s, shares[s] * s * s) for s in keep),
+                       key=lambda item: -item[1])
 
-    shares = scale_shares(keep)
-    weights = [shares[s] * s * s for s in keep]
-    heights = [f + spare * w / sum(weights) for f, w in zip(floors, weights)]
-    edges = list(accumulate(heights, initial=0))
-    return {s: (a, b) for s, a, b in zip(keep, edges, edges[1:])}
+        plan = {}
+        for scale, (x0, y0, x1, y1) in partition(rect, items).items():
+            foot = full * scale
+            step = tile_size * stride_frac * scale
+            plan[scale] = grid_jobs(split, x0, x1, y0, y1, foot, step)
+
+        short = [s for s, jobs in plan.items() if len(jobs) < MIN_TILES_PER_SCALE]
+        if not short:
+            return plan
+        keep.remove(max(short, key=lambda s: (abs(math.log(s)), s)))
+    return {}
 
 
 def prepare_dataset(input_dir, output_dir, tile_size, stride_frac, sigma_px,
@@ -194,7 +171,6 @@ def prepare_dataset(input_dir, output_dir, tile_size, stride_frac, sigma_px,
     for split in ("train", "val"):
         (out_dir / split).mkdir(parents=True, exist_ok=True)
     full = tile_size + 2 * PAD
-    rng = np.random.default_rng(SEED)
 
     Pool = ThreadPoolExecutor if use_threads else ProcessPoolExecutor
     with Pool(max_workers=workers) as pool:
@@ -203,42 +179,26 @@ def prepare_dataset(input_dir, output_dir, tile_size, stride_frac, sigma_px,
                 _, dst_transform, width, height = projected_grid(src)
                 native = math.sqrt(abs(dst_transform.a * dst_transform.e))
             split_x = width * (1 - val_frac)
+            rects = {"train": (0, 0, split_x, height),
+                     "val": (split_x, 0, width, height)}
 
             eligible = [s for s in scales if min_res <= native * s <= max_res]
-            bands = val_bands(eligible, width - split_x, height, full,
-                              tile_size, stride_frac)
-
-            avail = {"train": {}, "val": {}}
-            for scale in eligible:
-                foot = full * scale
-                step = tile_size * stride_frac * scale
-
-                jobs = grid_jobs("train", 0, split_x, 0, height, foot, step)
-                if len(jobs) >= MIN_TILES_PER_SCALE:
-                    avail["train"][scale] = jobs
-
-                if scale in bands:
-                    y0, y1 = bands[scale]
-                    jobs = grid_jobs("val", split_x, width, y0, y1, foot, step)
-                    if len(jobs) >= MIN_TILES_PER_SCALE:
-                        avail["val"][scale] = jobs
-
-            if not avail["train"] or not avail["val"]:
+            plans = {split: plan_split(split, rect, eligible, full,
+                                       tile_size, stride_frac)
+                     for split, rect in rects.items()}
+            if not all(plans.values()):
                 tqdm.write(f"{p.name}: fewer than {MIN_TILES_PER_SCALE} tiles per "
                            f"scale in train or val; skipping")
                 continue
 
             chosen = {}
-            for split, pools in avail.items():
-                if 1.0 not in pools:
+            for split, plan in plans.items():
+                if 1.0 not in plan:
                     tqdm.write(f"{p.name}: no native tiles in {split}, splitting evenly")
-                quota = tile_quota({s: len(j) for s, j in pools.items()})
                 tqdm.write(f"{p.name} {split}: " +
-                           ", ".join(f"x{s:g}={n}" for s, n in sorted(quota.items())))
-                for scale, n in quota.items():
-                    jobs = pools[scale]
-                    pick = np.sort(rng.choice(len(jobs), n, replace=False))
-                    chosen.setdefault(scale, []).extend(jobs[i] for i in pick)
+                           ", ".join(f"x{s:g}={len(j)}" for s, j in sorted(plan.items())))
+                for scale, jobs in plan.items():
+                    chosen.setdefault(scale, []).extend(jobs)
 
             for scale, jobs in sorted(chosen.items()):
                 res = native * scale
