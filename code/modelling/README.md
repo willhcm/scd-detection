@@ -29,10 +29,12 @@ checkpoint. This is a dense masked-reconstruction experiment; it does not use
 the original sparse-convolution FCMAE implementation.
 
 By default, detector training unfreezes the full model and applies one
-`1e-3` learning rate with cosine annealing. Pass `--pretrained` to
+`1e-3` learning rate with cosine annealing. When an FCMAE encoder is supplied,
+the ConvNeXt backbone instead uses layer-wise learning rates starting at
+`1e-4`, while the FPN, conditioning layers, and detector heads use `1e-3`.
+Pass `--pretrained` to
 `scripts/train.py` to initialize the ResNet-50 Mask R-CNN with TorchVision
-weights and use the staged learning-rate schedule instead. Supplying only
-`--pretrained_encoder` does not enable staged training.
+weights and use the staged learning-rate schedule instead.
 
 ## Vision Transformer MAE
 
@@ -62,6 +64,13 @@ alongside its bounds. Tiles are written under `train/` and `val/` subfolders;
 the split is represented by the folder, not NPZ metadata. Filenames include
 the source region, scale, and resolution. Pass `--sample` to balance training
 tiles by the region and resolution parsed from those filenames.
+
+Within each train/validation area, the preparer assigns separate horizontal
+bands to the requested scales, starting with scales closest to native
+resolution. If the DEM is too narrow for all bands, it retries with the
+nearest-native half of the scales, then native resolution only. A scale is
+retained only when its bands can produce at least 5 tile windows
+across the train and validation areas combined.
 
 The prepared-tile loader uses the `train/` and `val/` subfolders and can
 optionally balance sampling across source regions and resolutions. `pretrain_mae.py`
