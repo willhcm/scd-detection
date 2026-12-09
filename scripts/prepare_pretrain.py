@@ -6,7 +6,8 @@ from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from functools import partial
 from itertools import product
 from pathlib import Path
-
+import geopandas
+import pandas as pd
 import numpy as np
 import rasterio
 from rasterio.crs import CRS
@@ -164,6 +165,11 @@ def plan_split(split, rect, scales, full, tile_size, stride_frac):
         keep.remove(max(short, key=lambda s: (abs(math.log(s)), s)))
     return {}
 
+def bounds_to_dms(bounds, crs, target_crs=CRS.from_epsg(4326)):
+    left, bottom, right, top = bounds
+    longitudes, latitudes = transform(crs, target_crs, [left, right], [bottom, top])
+    return (longitudes[0], latitudes[0], longitudes[1], latitudes[1])
+
 
 def prepare_dataset(input_dir, output_dir, tile_size, stride_frac, sigma_px,
                     val_frac, scales, min_res, max_res, workers, use_threads):
@@ -172,12 +178,20 @@ def prepare_dataset(input_dir, output_dir, tile_size, stride_frac, sigma_px,
         (out_dir / split).mkdir(parents=True, exist_ok=True)
     full = tile_size + 2 * PAD
 
+    all_bounds = []
+
     Pool = ThreadPoolExecutor if use_threads else ProcessPoolExecutor
     with Pool(max_workers=workers) as pool:
         for p in sorted(Path(input_dir).glob("*.tif")):
             with rasterio.open(p) as src:
                 _, dst_transform, width, height = projected_grid(src)
                 native = np.ceil(math.sqrt(abs(dst_transform.a * dst_transform.e))) # ceil resolution in meters. physical precision not required.
+                bounds = src.bounds
+
+                crs = src.crs
+                dms = bounds_to_dms(bounds, crs)
+                all_bounds.append((p.name, dms, native))
+
             split_x = width * (1 - val_frac)
             rects = {"train": (0, 0, split_x, height),
                      "val": (split_x, 0, width, height)}
@@ -218,6 +232,13 @@ def prepare_dataset(input_dir, output_dir, tile_size, stride_frac, sigma_px,
                 tqdm.write(f"{p.name} x{scale:g} ({res:g}m): "
                            f"{kept}/{len(jobs)} tiles saved")
 
+    polygons = []
+    for name, dms, native in all_bounds:
+        polygon = geopandas.GeoSeries([geopandas.box(*dms)], crs=CRS.from_epsg(4326), name=name)
+        polygons.append(polygon)
+
+    regions = geopandas.GeoDataFrame(pd.concat(polygons, ignore_index=True), crs=CRS.from_epsg(4326))
+    regions.to_file(out_dir / "regions.gpkg", driver="GPKG")
 
 def main():
     ap = argparse.ArgumentParser()
