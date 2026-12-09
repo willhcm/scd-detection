@@ -20,9 +20,6 @@ import random
 import numpy as np
 import cv2
 import rasterio
-from affine import Affine
-from rasterio.windows import Window
-from rasterio.warp import Resampling, reproject
 import torch
 from tqdm.auto import tqdm
 
@@ -31,7 +28,6 @@ def collate_images(batch):
     images = torch.stack([img for img, _ in batch])
     res = torch.stack([t["resolution"] for _, t in batch])
     return images, res
-
 
 
 LAYERS = ["DEM", "DEM_SLOPE", "RR", "LAPLACE"]

@@ -177,7 +177,7 @@ def prepare_dataset(input_dir, output_dir, tile_size, stride_frac, sigma_px,
         for p in sorted(Path(input_dir).glob("*.tif")):
             with rasterio.open(p) as src:
                 _, dst_transform, width, height = projected_grid(src)
-                native = math.sqrt(abs(dst_transform.a * dst_transform.e))
+                native = np.ceil(math.sqrt(abs(dst_transform.a * dst_transform.e))) # ceil resolution in meters. physical precision not required.
             split_x = width * (1 - val_frac)
             rects = {"train": (0, 0, split_x, height),
                      "val": (split_x, 0, width, height)}
@@ -229,7 +229,7 @@ def main():
     ap.add_argument("--val_frac", type=float, default=0.2)
     ap.add_argument("--scales", type=float, nargs="+",
                     default=[0.25, 0.5, 1.0, 2.0])
-    ap.add_argument("--min_res", type=float, default=1)
+    ap.add_argument("--min_res", type=float, default=0.75)
     ap.add_argument("--max_res", type=float, default=30)
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--use_threads", action="store_true")

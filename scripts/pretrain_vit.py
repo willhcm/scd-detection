@@ -179,6 +179,7 @@ def main():
             amp_enabled,
             progress=True,
             progress_desc=f"Train {epoch + 1}/{args.epochs}",
+            resolution_conditioned=True,
         )
         val_loss = validate(
             model,
@@ -187,6 +188,7 @@ def main():
             amp_enabled,
             progress=True,
             progress_desc=f"Validate {epoch + 1}/{args.epochs}",
+            resolution_conditioned=True,
         )
         train_losses.append(train_loss)
         val_losses.append(val_loss)

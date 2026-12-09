@@ -51,6 +51,13 @@ class ViTMAE(nn.Module):
                 decoder_embed_dim,
             )
         )
+
+        self.resolution_encoder = nn.Sequential(
+            nn.Linear(1, embed_dim),
+            nn.GELU(),
+            nn.Linear(embed_dim, embed_dim)
+        )
+        
         self.decoder = nn.ModuleList(
             nn.TransformerEncoderLayer(
                 d_model=decoder_embed_dim,
@@ -94,9 +101,26 @@ class ViTMAE(nn.Module):
             )
         return position.flatten(2).transpose(1, 2).to(device=device, dtype=dtype)
 
-    def forward(self, images):
+    def forward(self, images, resolution):
         patches, grid_size = self.encoder.patch_tokens(images)
         batch_size, num_patches, _ = patches.shape
+
+        # Encode spatial resolution.
+        resolution = torch.as_tensor(
+            resolution,
+            device=images.device,
+            dtype=images.dtype
+        ).reshape(batch_size, 1)
+        if not torch.isfinite(resolution).all():
+            raise ValueError("Resolution conditioning must contain only finite values.")
+        if (resolution < 0).any() or (resolution > 1).any():
+            raise ValueError("Resolution conditioning must be normalized to [0, 1].")
+
+        resolution_embedding = self.resolution_encoder(resolution)
+
+        # Add resolution conditioning to every patch.
+        patches = patches + resolution_embedding.unsqueeze(1)
+
         visible_count = min(
             num_patches - 1,
             max(1, int(num_patches * (1.0 - self.mask_ratio))),

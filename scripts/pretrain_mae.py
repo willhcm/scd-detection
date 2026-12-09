@@ -25,7 +25,8 @@ def train_epoch(
     device,
     amp_enabled,
     progress=False,
-    progress_desc="Training"):
+    progress_desc="Training",
+    resolution_conditioned=False):
 
     model.train()
     total_loss = 0.0
@@ -36,14 +37,22 @@ def train_epoch(
         if progress
         else dataloader
     )
-    for images, _ in batch_iterator:
+    for images, resolution in batch_iterator:
         images = images.to(device, non_blocking=device.type == "cuda")
+        resolution = resolution.to(
+            device,
+            non_blocking=device.type == "cuda",
+        )
         optimizer.zero_grad(set_to_none=True)
         with torch.autocast(
             device_type="cuda" if amp_enabled else "cpu",
             enabled=amp_enabled,
         ):
-            loss = model(images)
+            loss = (
+                model(images, resolution)
+                if resolution_conditioned
+                else model(images)
+            )
         scaler.scale(loss).backward()
         scaler.step(optimizer)
         scaler.update()
@@ -63,6 +72,7 @@ def validate(
     amp_enabled,
     progress=False,
     progress_desc="Validation",
+    resolution_conditioned=False,
 ):
     model.eval()
     total_loss = 0.0
@@ -73,13 +83,21 @@ def validate(
         if progress
         else dataloader
     )
-    for images, _ in batch_iterator:
+    for images, resolution in batch_iterator:
         images = images.to(device, non_blocking=device.type == "cuda")
+        resolution = resolution.to(
+            device,
+            non_blocking=device.type == "cuda",
+        )
         with torch.autocast(
             device_type="cuda" if amp_enabled else "cpu",
             enabled=amp_enabled,
         ):
-            loss = model(images)
+            loss = (
+                model(images, resolution)
+                if resolution_conditioned
+                else model(images)
+            )
         total_loss += loss.item()
         batches += 1
 
