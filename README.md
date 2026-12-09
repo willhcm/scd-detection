@@ -3,7 +3,7 @@
 > **Work in progress:** this is an evolving research codebase, not a packaged
 > or operationally validated product.
 
-This repository implements a DEM-based workflow for proposing surface collapse
+This repository implements a DEM-based workflow for proposing subcircular
 depressions (SCDs). Its main path is an instance-segmentation detector followed
 by object-level merging across map resolutions and, optionally, a learned
 false-positive filter.
@@ -65,8 +65,8 @@ at multiple ground resolutions. The supported backbones are:
   initialized from the repository's ViT masked-autoencoder experiment.
 
 The backbone choice and its normalization statistics are recorded in detector
-checkpoints for use by deployment. A U-Net implementation is also present, but
-it is not part of this main Mask R-CNN inference path.
+checkpoints for use by deployment. The encoder is currently the focus 
+development!
 
 ## Veto classifier
 
