@@ -188,8 +188,8 @@ class Trainer():
         test_size=0.2,
         num_workers=4,
         finetune_vit=False,
-        backbone_lr=1e-5,
-        head_lr=1e-4):
+        backbone_lr=1e-4,
+        head_lr=1e-3):
 
         """Train and validate one detector split.
 
@@ -210,6 +210,12 @@ class Trainer():
             Number of tiles per optimization batch.
         num_workers : int, default=4
             Number of data-loading worker processes.
+        finetune_vit : bool, default=False
+            Backwards-compatible explicit ViT request. ViT and ConvNeXt
+            automatically use fine-tuning when ``pretrained_encoder`` is set.
+        backbone_lr, head_lr : float
+            Base learning rates shared by both pretrained-encoder fine-tuning
+            paths; each backbone retains its own parameter-group construction.
         out_path : pathlib.Path
             Directory for metrics, distributions, and the checkpoint.
         random_train : bool, default=False
@@ -249,6 +255,10 @@ class Trainer():
             raise ValueError("ViT fine-tuning requires a pretrained encoder")
         if finetune_vit and self.pretrained:
             raise ValueError("ViT fine-tuning cannot use ResNet pretrained weights")
+        finetune_encoder = (
+            self.backbone_name in {"vit", "convnextv2_tiny"}
+            and self.pretrained_encoder is not None
+        )
         if self.pretrained_encoder:
             encoder_path = Path(self.pretrained_encoder)
             if not encoder_path.is_file():
@@ -296,7 +306,7 @@ class Trainer():
         pixel_f1s = []
         old_f1s = []
         bbox_ious = []
-        patience = epochs if finetune_vit else 30
+        patience = epochs if finetune_encoder else 30
         bad_epochs = 0
         best_loss = float("inf")
         best_state = None
@@ -305,12 +315,43 @@ class Trainer():
         object_sizes = []
         real_object_diameters = []
 
-        if finetune_vit:
-            model.set_training_stage(stage='ViT')
-            optimizer = torch.optim.AdamW(vit_param_groups(model, self.vit_depth, backbone_lr, head_lr, decay=0.9, weight_decay=0.01))
-            warmup = torch.optim.lr_scheduler.LinearLR(optimizer, start_factor=0.01, total_iters=1)
-            cosine = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs - 2, eta_min=1e-6)
-            scheduler = torch.optim.lr_scheduler.SequentialLR(optimizer, [warmup, cosine], milestones=[2])
+        if finetune_encoder:
+            if self.backbone_name == "vit":
+                model.set_training_stage(stage="ViT")
+                parameter_groups = vit_param_groups(
+                    model,
+                    self.vit_depth,
+                    backbone_lr,
+                    head_lr,
+                    decay=0.9,
+                    weight_decay=0.01,
+                )
+            else:
+                model.set_training_stage(stage="ConvNeXt")
+                parameter_groups = convnext_param_groups(
+                    model,
+                    backbone_lr=backbone_lr,
+                    head_lr=head_lr,
+                    decay=0.9,
+                    weight_decay=0.01,
+                )
+
+            optimizer = torch.optim.AdamW(parameter_groups)
+            warmup = torch.optim.lr_scheduler.LinearLR(
+                optimizer,
+                start_factor=0.01,
+                total_iters=1,
+            )
+            cosine = torch.optim.lr_scheduler.CosineAnnealingLR(
+                optimizer,
+                T_max=epochs - 2,
+                eta_min=1e-6,
+            )
+            scheduler = torch.optim.lr_scheduler.SequentialLR(
+                optimizer,
+                [warmup, cosine],
+                milestones=[2],
+            )
             
         elif model.pretrained:
             current_stage = 1
@@ -319,14 +360,6 @@ class Trainer():
             optimizer = build_staged_optimizer(model, weight_decay=1e-4)
             apply_training_stage(model, optimizer, current_stage)
             scheduler = None
-
-        elif self.backbone_name == "convnextv2_tiny" and self.pretrained_encoder:
-            model.set_training_stage(stage=5)
-            optimizer = torch.optim.AdamW(convnext_param_groups(model, backbone_lr=1e-4, head_lr=1e-3, decay=0.9, weight_decay=0.01))
-
-            warmup = torch.optim.lr_scheduler.LinearLR(optimizer, start_factor=0.01, total_iters=1)
-            cosine = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs - 2, eta_min=1e-6)
-            scheduler = torch.optim.lr_scheduler.SequentialLR(optimizer, [warmup, cosine], milestones=[2])
             
         else:
             model.set_training_stage(stage=5)

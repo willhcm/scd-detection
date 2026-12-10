@@ -286,7 +286,7 @@ class MaskRCNN(nn.Module):
         For ViT, all layers are trainable from the start.
         """
 
-        if stage == 'ViT':
+        if stage == 'ViT' or stage == 'ConvNeXt':
             for p in self.model.parameters():
                 p.requires_grad = True
             return
