@@ -183,8 +183,7 @@ class MaskRCNN(nn.Module):
             raise ValueError(f"Unsupported Mask R-CNN backbone: {backbone_name}")
         if pretrained and backbone_name != "resnet50":
             raise ValueError(
-                "TorchVision detection weights are only supported with the ResNet-50 backbone."
-            )
+                "TorchVision detection weights are only supported with the ResNet-50 backbone.")
 
         # changed proposal thresholds 
         weights = "DEFAULT" if pretrained else None
@@ -202,8 +201,9 @@ class MaskRCNN(nn.Module):
  
         if backbone_name == "convnextv2_tiny":
             self.model.backbone = FiLMBackbone(
-                ConvNeXtV2FPN(in_channels=self.in_channels)
-            )
+                ConvNeXtV2FPN(in_channels=self.in_channels))
+            self._upgrade_heads() 
+            
         elif backbone_name == "vit":
             self.model.backbone = FiLMBackbone(
                 ViTFPN(
@@ -212,9 +212,10 @@ class MaskRCNN(nn.Module):
                     embed_dim=vit_embed_dim,
                     depth=vit_depth,
                     num_heads=vit_num_heads,
-                    drop_path_rate=vit_drop_path_rate,
-                )
-            )
+                    drop_path_rate=vit_drop_path_rate))
+
+            self._upgrade_heads()  
+
         else:
             self._replace_input_conv(self.in_channels)
             self.model.backbone = FiLMBackbone(self.model.backbone)
@@ -222,9 +223,6 @@ class MaskRCNN(nn.Module):
         self.model.transform.image_mean = [0.0] * self.in_channels
         self.model.transform.image_std = [1.0] * self.in_channels
         self._replace_heads(num_classes)
-
-        if not pretrained:
-            self._upgrade_heads()
 
         # multiplies each named loss the model returns
         self.loss_weights = loss_weights or {}
