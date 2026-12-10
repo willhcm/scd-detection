@@ -160,13 +160,9 @@ class WindowedDataSource:
     A class to handle windowed reading and reprojection of raster data from a file.
     """
 
-    def __init__(self, path, type="DEM", nominal_res=None, temp_path=None):
+    def __init__(self, path, temp=True):
         self.path = path
-        self.type = type
-
-        # seperate temp path for reprojected raster, to be deleted at the end of the run.
-        # will be the same as path when from_tiff class method is used, but saves deleting original raster if not.
-        self.temp_path = temp_path
+        self.temp = temp
 
         # only read metadata here
         with rio.open(path) as src:
@@ -176,19 +172,10 @@ class WindowedDataSource:
             self.height = src.height
             self.transform = src.transform
             self.count = src.count
-
-            # set res
-            if nominal_res is None:
-                self.res = float(abs(src.res[0]))
-            else:
-                self.res = float(nominal_res)
+            self.res = float(abs(src.res[0]))  # assumes square pixels
 
     @classmethod
-    def from_tiff(cls, path, type="DEM"):
-        return cls(path=path, type=type)
-
-    @classmethod
-    def from_tiff_utm(cls, path, resolution=None, type="DEM"):
+    def from_tiff_utm(cls, path):
 
         with rio.open(path) as src:
             if src.crs is None:
@@ -200,19 +187,22 @@ class WindowedDataSource:
                     f"crs={src.crs}, bounds={src.bounds}"
                 )
             target_crs = CRS.from_epsg(_utm_epsg(src.crs, src.bounds))
-            if resolution is None:
-                projected_transform, _, _ = calculate_default_transform(
-                    src.crs,
-                    target_crs,
-                    src.width,
-                    src.height,
-                    *src.bounds,
-                )
-                resolution = float(abs(projected_transform.a))
+
+            if target_crs == src.crs:
+                return cls(path=path)
+
+        projected_transform, _, _ = calculate_default_transform(
+            src.crs,
+            target_crs,
+            src.width,
+            src.height,
+            *src.bounds)
+        
+        resolution = float(abs(projected_transform.a))
 
         temp_path = cls.reproject_raster(src_path=path, dst_crs=target_crs, resolution=resolution)
-        
-        return cls(path=temp_path, type=type, nominal_res=resolution, temp_path=temp_path)
+    
+        return cls(path=temp_path, temp=True)
 
     # add to a helper .py later
     @staticmethod
@@ -271,34 +261,17 @@ class WindowedDataSource:
 
         with rio.open(self.path) as src:
 
-            if self.type == "RGB":
+            out = np.full((out_height, out_width), np.nan, dtype=np.float32)
 
-                out = np.full((3, out_height, out_width), np.nan, dtype=np.float32)
-
-                for band_index in range(3):
-
-                    reproject(
-                        source=rio.band(src, band_index + 1),
-                        destination=out[band_index],
-                        src_transform=src.transform,
-                        src_crs=src.crs,
-                        dst_transform=dst_transform,
-                        dst_crs=target_crs,
-                        resampling=resampling,
-                        dst_nodata=np.nan)
-            
-            else:
-                out = np.full((out_height, out_width), np.nan, dtype=np.float32)
-
-                reproject(
-                    source=rio.band(src, 1),
-                    destination=out,
-                    src_transform=src.transform,
-                    src_crs=src.crs,
-                    dst_transform=dst_transform,
-                    dst_crs=target_crs,
-                    resampling=resampling,
-                    dst_nodata=np.nan)
+            reproject(
+                source=rio.band(src, 1),
+                destination=out,
+                src_transform=src.transform,
+                src_crs=src.crs,
+                dst_transform=dst_transform,
+                dst_crs=target_crs,
+                resampling=resampling,
+                dst_nodata=np.nan)
 
         return out
 
@@ -545,163 +518,37 @@ class DatasetRefiner():
         self.region = region
         self.tiles = self._get_region_tiles()
 
-    def _find_duplicates(self, tile_path):
-        # find all duplicate tiles based on overlap
-        with np.load(tile_path, allow_pickle=True) as tile:
-            minx, miny, maxx, maxy = tile["bounds"]
+    def _object_keys(self, tile):
+        ids = tile["object_ids"]
+        if ids.dtype.kind == "U":  # old format, "<region>_[1 2 3]"
+            region, _, rest = str(ids.item()).rpartition("_[")
+            return {(region, int(i)) for i in rest.rstrip("]").split()}
+        region = str(tile["region"].item())
+        return {(region, int(i)) for i in ids}
 
-        duplicates = []
-
-        for other_path in self.tiles:
-
-            if other_path == tile_path:
-                continue
-
-            if not other_path.exists():
-                continue
-
-            with np.load(other_path, allow_pickle=True) as other_tile:
-                other_minx, other_miny, other_maxx, other_maxy = other_tile["bounds"]
-
-            overlap_minx = max(minx, other_minx)
-            overlap_miny = max(miny, other_miny)
-            overlap_maxx = min(maxx, other_maxx)
-            overlap_maxy = min(maxy, other_maxy)
-
-            if overlap_minx < overlap_maxx and overlap_miny < overlap_maxy:
-
-                overlap_area = (
-                    (overlap_maxx - overlap_minx)
-                    * (overlap_maxy - overlap_miny)
-                )
-
-                tile_area = (maxx - minx) * (maxy - miny)
-
-                if overlap_area / tile_area > 0.5:
-                    duplicates.append(other_path)
-
-        return duplicates
-
-    def _resolve_duplicates(self, tile_path, duplicates=None):
-
-        if duplicates is None:
-            duplicates = self._find_duplicates(tile_path)
-
-        if not duplicates:
-            return
-
-        paths = [tile_path] + duplicates
-        n_tiles = len(paths)
-
-        plot_data = []
-
-        for path in paths:
+    def dedupe_objects(self, dry_run=True):
+        entries = []
+        for path in self._get_region_tiles():
             with np.load(path, allow_pickle=True) as tile:
-                image = np.array(tile["image"][0])
-                res = tile["res"].item()
-
-            plot_data.append((image, res))
-
-        # if there are more than 5 tiles, plot them in one row
-        if n_tiles < 5:
-
-            fig, axs = plt.subplots(
-                1,
-                n_tiles,
-                figsize=(15, 10),
-                squeeze=False
-            )
-
-        else:
-
-            ncols = int(np.ceil(n_tiles / 2))
-
-            fig, axs = plt.subplots(
-                2,
-                ncols,
-                figsize=(15, 10),
-                squeeze=False
-            )
-
-        axs = axs.flatten()
-
-        for i, (image, res) in enumerate(plot_data):
-
-            axs[i].imshow(image, cmap='gray')
-
-            if i == 0:
-                axs[i].set_title(f"0: Original Tile, res={res:.2f}m")
-            else:
-                axs[i].set_title(f"{i}: Duplicate, res={res:.2f}m")
-
-        for i in range(n_tiles, len(axs)):
-            axs[i].axis("off")
-
-        plt.show()
-
-        choice = input(
-            f"Enter the number of the tile to keep (0-{n_tiles - 1}), "
-            "or 'd' to delete all: "
-        ).strip().lower()
-
-        if choice == 'd':
-
-            for path in paths:
-                if path.exists():
-                    path.unlink()
-
-            plt.close()
-            return
-
-        try:
-            choice = int(choice)
-
-            if choice < 0 or choice >= n_tiles:
-                print("Invalid input; duplicates not resolved.")
-                return
-
-            for i, path in enumerate(paths):
-
-                if i == choice:
+                if not tile["positive"]:
                     continue
+                entries.append((path, self._object_keys(tile), tile["res"].item()))
 
-                if path.exists():
-                    path.unlink()
+        # most objects first, finer res breaks ties
+        entries.sort(key=lambda e: (-len(e[1]), e[2]))
 
-            plt.close()
+        seen, drop = set(), []
+        for path, keys, _ in entries:
+            if keys and keys <= seen:
+                drop.append(path)
+            else:
+                seen |= keys
 
-        except ValueError:
-            print("Invalid input; duplicates not resolved.")
-            return
-
-    def _has_duplicates(self, tile_path):
-        return len(self._find_duplicates(tile_path)) > 0
-
-    def fix_duplicates(self):
-        # check for duplicates and resolve them
-        # refresh tiles after each deletion
-
-        while True:
-
-            self.tiles = self._get_region_tiles()
-            duplicate_found = False
-
-            for tile_path in self.tiles:
-
-                duplicates = self._find_duplicates(tile_path)
-
-                if duplicates:
-
-                    self._resolve_duplicates(
-                        tile_path,
-                        duplicates
-                    )
-
-                    duplicate_found = True
-                    break
-
-            if not duplicate_found:
-                break
+        for path in drop:
+            print(f"{'would delete' if dry_run else 'deleting'} {path.name}")
+            if not dry_run:
+                path.unlink()
+        print(f"{len(drop)} of {len(entries)} positive tiles flagged")
 
     def refine(self):
         # refine dataset by manually accepting or rejecting tiles based on visual inspection
@@ -744,14 +591,12 @@ class DatasetRefiner():
         image = tile['image']
         labels = tile['labels']
 
-        fig, axs = plt.subplots(1, 6, figsize=(15, 10))
+        fig, axs = plt.subplots(1, 2, figsize=(15, 10))
 
-        for i, band in enumerate(image):
-            axs[i].imshow(band, cmap='gray')
-            axs[i].set_title(f"Band {i}")
-
-        axs[5].imshow(labels, cmap='gray')
-        axs[5].set_title("Labels")
+        axs[0].imshow(image[0], cmap='terrain')
+        axs[0].set_title("DEM")
+        axs[1].imshow(labels, cmap='gray')
+        axs[1].set_title("Labels")
 
         plt.show()
 

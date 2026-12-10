@@ -293,6 +293,11 @@ class MaskRCNN(nn.Module):
                 p.requires_grad = True
             return
 
+        if stage == 'ConvNeXt':
+            for p in self.model.parameters():
+                p.requires_grad = True
+            return
+
         if not self.pretrained:
             pass
 

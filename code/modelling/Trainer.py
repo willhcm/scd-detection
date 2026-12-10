@@ -67,8 +67,8 @@ def convnext_param_groups(
     backbone_lr,
     head_lr,
     decay=0.9,
-    weight_decay=0.1,
-):
+    weight_decay=0.01):
+
     if model.backbone_name != "convnextv2_tiny":
         raise ValueError("ConvNeXt parameter groups require backbone_name='convnextv2_tiny'")
 
@@ -321,13 +321,13 @@ class Trainer():
             scheduler = None
 
         elif self.backbone_name == "convnextv2_tiny" and self.pretrained_encoder:
-            model.set_training_stage(stage=5)
+            model.set_training_stage(stage='ConvNeXt')
             optimizer = torch.optim.AdamW(convnext_param_groups(model, backbone_lr=1e-4, head_lr=1e-3, decay=0.9, weight_decay=0.01))
 
             warmup = torch.optim.lr_scheduler.LinearLR(optimizer, start_factor=0.01, total_iters=1)
             cosine = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs - 2, eta_min=1e-6)
             scheduler = torch.optim.lr_scheduler.SequentialLR(optimizer, [warmup, cosine], milestones=[2])
-            
+
         else:
             model.set_training_stage(stage=5)
             optimizer = torch.optim.AdamW(
