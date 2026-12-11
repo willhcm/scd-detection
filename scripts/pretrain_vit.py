@@ -38,7 +38,7 @@ def main():
     parser.add_argument("--embed_dim", type=int, default=192)
     parser.add_argument("--depth", type=int, default=12)
     parser.add_argument("--num_heads", type=int, default=3)
-    parser.add_argument("--drop_path_rate", type=float, default=0.1)
+    parser.add_argument("--drop_path_rate", type=float, default=0.2)
     parser.add_argument("--mask_ratio", type=float, default=0.60)
     parser.add_argument("--decoder_embed_dim", type=int, default=256)
     parser.add_argument("--decoder_depth", type=int, default=4)

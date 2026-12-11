@@ -135,7 +135,7 @@ class ViTFPN(nn.Module):
         embed_dim=192,
         depth=12,
         num_heads=3,
-        drop_path_rate=0.1):
+        drop_path_rate=0.2):
 
         super().__init__()
         self.body = ViTBackboneBody(
@@ -175,7 +175,7 @@ class MaskRCNN(nn.Module):
         vit_embed_dim=192,
         vit_depth=12,
         vit_num_heads=3,
-        vit_drop_path_rate=0.1):
+        vit_drop_path_rate=0.2):
 
         super().__init__()
 
@@ -202,7 +202,7 @@ class MaskRCNN(nn.Module):
         if backbone_name == "convnextv2_tiny":
             self.model.backbone = FiLMBackbone(
                 ConvNeXtV2FPN(in_channels=self.in_channels))
-            self._upgrade_heads() 
+          #  self._upgrade_heads() 
             
         elif backbone_name == "vit":
             self.model.backbone = FiLMBackbone(
@@ -214,7 +214,7 @@ class MaskRCNN(nn.Module):
                     num_heads=vit_num_heads,
                     drop_path_rate=vit_drop_path_rate))
 
-            self._upgrade_heads()  
+           # self._upgrade_heads()  
 
         else:
             self._replace_input_conv(self.in_channels)
