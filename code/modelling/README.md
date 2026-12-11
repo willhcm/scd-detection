@@ -35,6 +35,9 @@ the ConvNeXt backbone instead uses layer-wise learning rates starting at
 Pass `--pretrained` to
 `scripts/train.py` to initialize the ResNet-50 Mask R-CNN with TorchVision
 weights and use the staged learning-rate schedule instead.
+Pass `--upgrade_heads` when training a ViT or ConvNeXt model to use deeper,
+normalized detector heads. The setting is saved in the checkpoint and applied
+automatically during deployment.
 
 ## Vision Transformer MAE
 

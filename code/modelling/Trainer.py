@@ -142,7 +142,8 @@ class Trainer():
         vit_embed_dim=192,
         vit_depth=12,
         vit_num_heads=3,
-        vit_drop_path_rate=0.1):
+        vit_drop_path_rate=0.1,
+        upgrade_heads=False):
 
         """Create a trainer and connect it to a dataset wrapper.
 
@@ -167,6 +168,7 @@ class Trainer():
         self.vit_depth = vit_depth
         self.vit_num_heads = vit_num_heads
         self.vit_drop_path_rate = vit_drop_path_rate
+        self.upgrade_heads = upgrade_heads
         self.set_seed(42)
 
     @staticmethod
@@ -248,6 +250,7 @@ class Trainer():
             vit_depth=self.vit_depth,
             vit_num_heads=self.vit_num_heads,
             vit_drop_path_rate=self.vit_drop_path_rate,
+            upgrade_heads=self.upgrade_heads,
         )
         if finetune_vit and self.backbone_name != "vit":
             raise ValueError("ViT fine-tuning requires backbone_name='vit'")
@@ -612,7 +615,8 @@ class Trainer():
         out = {'model_state_dict': state, 
                'norm_stats': self.dset.normalization_stats,
                'folded_out_region': folded_out_region,
-               'backbone_name': self.backbone_name}
+               'backbone_name': self.backbone_name,
+               'upgrade_heads': self.upgrade_heads}
 
         torch.save(out, out_path / f"MaskRCNN.pt")
 

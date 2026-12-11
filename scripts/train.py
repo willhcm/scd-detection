@@ -25,7 +25,8 @@ def main(
     device="cuda" if torch.cuda.is_available() else "cpu", 
     test_size=0.2,
     workers=4,
-    pretrained=False):
+    pretrained=False,
+    upgrade_heads=False):
 
     """Train an SCD detection MaskRCNN using the selected training strategy.
 
@@ -54,6 +55,8 @@ def main(
     pretrained : bool, optional
         Initialize the ResNet-50 Mask R-CNN with TorchVision pretrained weights.
         Enables staged learning rates; scratch training uses end-to-end cosine decay.
+    upgrade_heads : bool, optional
+        Use the deeper, normalized detector heads for ViT and ConvNeXt backbones.
     backbone_name : str, optional
         Detector backbone: ``"resnet50"``, ``"convnextv2_tiny"``, or ``"vit"``.
     workers : int, optional
@@ -82,6 +85,7 @@ def main(
         vit_embed_dim=vit_embed_dim,
         vit_depth=vit_depth,
         vit_num_heads=vit_num_heads,
+        upgrade_heads=upgrade_heads,
     )
     out_path = REPO_ROOT / "results" / "training" / run
     out_path.mkdir(parents=True, exist_ok=True)
@@ -149,6 +153,11 @@ if __name__ == "__main__":
             "Initialize Mask R-CNN with TorchVision pretrained weights and "
             "use the staged learning-rate schedule (ResNet-50 only)."
         ),
+    )
+    parser.add_argument(
+        "--upgrade_heads",
+        action="store_true",
+        help="Use deeper, normalized detector heads for ViT and ConvNeXt backbones.",
     )
     parser.add_argument("--LORO_CV", action="store_true", help="Perform Leave-One-Region-Out Cross-Validation.")
     parser.add_argument("--random_split", action="store_true", help="Perform random split training instead of LORO-CV.")

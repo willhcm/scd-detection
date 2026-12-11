@@ -32,6 +32,11 @@ def main():
     parser.add_argument("--vit_depth", type=int, default=12)
     parser.add_argument("--vit_num_heads", type=int, default=3)
     parser.add_argument(
+        "--upgrade_heads",
+        action="store_true",
+        help="Use deeper, normalized detector heads.",
+    )
+    parser.add_argument(
         "--device",
         type=str,
         default="cuda" if torch.cuda.is_available() else "cpu")
@@ -67,6 +72,7 @@ def main():
         vit_depth=args.vit_depth,
         vit_num_heads=args.vit_num_heads,
         vit_drop_path_rate=args.drop_path_rate,
+        upgrade_heads=args.upgrade_heads,
     )
     out_path = REPO_ROOT / "results" / "training" / args.run
     out_path.mkdir(parents=True, exist_ok=True)

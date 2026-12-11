@@ -15,9 +15,13 @@ class ModelWrapper:
         model_dict,
         score_threshold=0.60,
         mask_threshold=0.40,
-        backbone_name="resnet50"):
+        backbone_name="resnet50",
+        upgrade_heads=False):
 
-        self.model = MaskRCNN(backbone_name=backbone_name)
+        self.model = MaskRCNN(
+            backbone_name=backbone_name,
+            upgrade_heads=upgrade_heads,
+        )
         self.model.load_state_dict(model_dict)
         self.score_threshold = score_threshold
         self.mask_threshold = mask_threshold

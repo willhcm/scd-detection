@@ -82,6 +82,7 @@ class Deployer:
             self.cfg.score_threshold,
             self.cfg.mask_threshold,
             model_state_dict.get("backbone_name", "resnet50"),
+            upgrade_heads=model_state_dict.get("upgrade_heads", False),
         )
 
         self.veto_model = None
