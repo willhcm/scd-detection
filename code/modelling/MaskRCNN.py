@@ -176,7 +176,7 @@ class MaskRCNN(nn.Module):
         vit_depth=12,
         vit_num_heads=3,
         vit_drop_path_rate=0.2,
-        upgrade_heads=False,):
+        upgrade_heads=True,):
 
         super().__init__()
 
