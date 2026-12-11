@@ -124,25 +124,46 @@ class ConvNeXtV2FCMAE(nn.Module):
             self.in_channels * self.patch_size * self.patch_size,
         )
 
-    def forward(self, images):
+    def forward(self, images, return_details=False):
         mask = self._patch_mask(images)
         pixel_mask = mask.repeat_interleave(
             self.patch_size,
             dim=2,
         ).repeat_interleave(self.patch_size, dim=3)
-        encoded = self.encoder(images * (1.0 - pixel_mask.to(images.dtype)))[-1]
+        encoded = self.encoder(
+            images * (1.0 - pixel_mask.to(images.dtype))
+        )[-1]
         prediction = self._predict_patches(encoded, mask)
-        target = F.unfold(
+        target_raw = F.unfold(
             images,
             kernel_size=self.patch_size,
             stride=self.patch_size,
         ).transpose(1, 2)
 
+        target = target_raw
         if self.norm_pix_loss:
-            mean = target.mean(dim=-1, keepdim=True)
-            variance = target.var(dim=-1, keepdim=True, unbiased=False)
-            target = (target - mean) / torch.sqrt(variance + 1e-6)
+            target_mean = target_raw.mean(dim=-1, keepdim=True)
+            target_std = torch.sqrt(
+                target_raw.var(dim=-1, keepdim=True, unbiased=False) + 1e-6
+            )
+            target = (target_raw - target_mean) / target_std
+        elif return_details:
+            target_mean = torch.zeros_like(target_raw[..., :1])
+            target_std = torch.ones_like(target_raw[..., :1])
 
         per_patch_loss = (prediction - target).square().mean(dim=-1)
-        mask = mask.flatten(1).to(dtype=per_patch_loss.dtype)
-        return (per_patch_loss * mask).sum() / mask.sum().clamp_min(1.0)
+        patch_mask = mask.flatten(1)
+        loss_mask = patch_mask.to(dtype=per_patch_loss.dtype)
+        loss = (per_patch_loss * loss_mask).sum() / loss_mask.sum().clamp_min(1.0)
+        if return_details:
+            return {
+                "loss": loss,
+                "mask": patch_mask,
+                "prediction": prediction,
+                "target": target,
+                "target_raw": target_raw,
+                "target_mean": target_mean,
+                "target_std": target_std,
+                "encoder_features": encoded,
+            }
+        return loss

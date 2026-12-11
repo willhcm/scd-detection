@@ -323,7 +323,7 @@ class Trainer():
                     self.vit_depth,
                     backbone_lr,
                     head_lr,
-                    decay=0.9,
+                    decay=0.8,
                     weight_decay=0.1)
 
             else:
@@ -332,26 +332,21 @@ class Trainer():
                     model,
                     backbone_lr=backbone_lr,
                     head_lr=head_lr,
-                    decay=0.9,
+                    decay=0.8,
                     weight_decay=0.1,
                 )
 
             optimizer = torch.optim.AdamW(parameter_groups)
-            warmup = torch.optim.lr_scheduler.LinearLR(
-                optimizer,
-                start_factor=0.01,
-                total_iters=2)
             
+            warm = 5
+            warmup = torch.optim.lr_scheduler.LinearLR(
+                optimizer, start_factor=0.01, total_iters=warm)
+
             cosine = torch.optim.lr_scheduler.CosineAnnealingLR(
-                optimizer,
-                T_max=epochs - 2,
-                eta_min=1e-6)
+                optimizer, T_max=epochs - warm, eta_min=1e-6)
 
             scheduler = torch.optim.lr_scheduler.SequentialLR(
-                optimizer,
-                [warmup, cosine],
-                milestones=[2],
-            )
+                optimizer, [warmup, cosine], milestones=[warm])
             
         elif model.pretrained:
             current_stage = 1
@@ -508,11 +503,7 @@ class Trainer():
                 f"IoU: {val_iou:.4f} | "
                 f"Val P: {precision:.4f} | "
                 f"Val R: {recall:.4f} | "
-                f"Val F1: {val_f1:.4f} | "
-                f"Pixel P: {p_precision:.4f} | "
-                f"Pixel R: {p_recall:.4f} | "
-                f"Pixel F1: {p_f1:.4f} | "
-                f"Old F1: {old_f1:.4f} | ")
+                f"Val F1: {val_f1:.4f} | ")
 
             if scheduler is not None:
                 scheduler.step()

@@ -101,7 +101,7 @@ class ViTMAE(nn.Module):
             )
         return position.flatten(2).transpose(1, 2).to(device=device, dtype=dtype)
 
-    def forward(self, images, resolution):
+    def forward(self, images, resolution, return_details=False):
         patches, grid_size = self.encoder.patch_tokens(images)
         batch_size, num_patches, _ = patches.shape
 
@@ -175,16 +175,36 @@ class ViTMAE(nn.Module):
             decoder_tokens = block(decoder_tokens)
         prediction = self.prediction(self.decoder_norm(decoder_tokens))
 
-        target = F.unfold(
+        target_raw = F.unfold(
             images,
             kernel_size=self.patch_size,
             stride=self.patch_size,
         ).transpose(1, 2)
+        target = target_raw
         if self.norm_pix_loss:
-            mean = target.mean(dim=-1, keepdim=True)
-            variance = target.var(dim=-1, keepdim=True, unbiased=False)
-            target = (target - mean) / torch.sqrt(variance + 1e-6)
+            target_mean = target_raw.mean(dim=-1, keepdim=True)
+            target_std = torch.sqrt(
+                target_raw.var(dim=-1, keepdim=True, unbiased=False) + 1e-6
+            )
+            target = (target_raw - target_mean) / target_std
+        elif return_details:
+            target_mean = torch.zeros_like(target_raw[..., :1])
+            target_std = torch.ones_like(target_raw[..., :1])
 
         per_patch_loss = (prediction - target).square().mean(dim=-1)
-        mask = mask.to(dtype=per_patch_loss.dtype)
-        return (per_patch_loss * mask).sum() / mask.sum().clamp_min(1.0)
+        patch_mask = mask.flatten(1)
+        loss_mask = patch_mask.to(dtype=per_patch_loss.dtype)
+        loss = (per_patch_loss * loss_mask).sum() / loss_mask.sum().clamp_min(1.0)
+        if return_details:
+            return {
+                "loss": loss,
+                "mask": patch_mask,
+                "prediction": prediction,
+                "target": target,
+                "target_raw": target_raw,
+                "target_mean": target_mean,
+                "target_std": target_std,
+                "encoder_features": encoded,
+                "visible_indices": visible_indices,
+            }
+        return loss
