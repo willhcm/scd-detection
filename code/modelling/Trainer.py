@@ -394,6 +394,7 @@ class Trainer():
 
             model.train()
             train_loss = 0.0
+            train_loss_parts = {}
 
             pbar = tqdm(train_loader, desc=f"Epoch {epoch+1}/{epochs}")
 
@@ -435,26 +436,44 @@ class Trainer():
                 ).to(device, non_blocking=non_blocking)
                 
                 loss_dict = model(images, resolutions, targets)
+                for name, value in loss_dict.items():
+                    detached_value = value.detach()
+                    if name in train_loss_parts:
+                        train_loss_parts[name] += detached_value
+                    else:
+                        train_loss_parts[name] = detached_value.clone()
 
                 losses = sum(loss for loss in loss_dict.values())
 
                 losses.backward()
                 optimizer.step()
 
-                loss_value = losses.item()
+                loss_names = list(loss_dict)
+                batch_loss_parts = dict(zip(
+                    loss_names,
+                    torch.stack(
+                        [loss_dict[name].detach() for name in loss_names]
+                    ).cpu().tolist(),
+                ))
+                loss_value = sum(batch_loss_parts.values())
                 train_loss += loss_value
 
                 pbar.set_postfix({
-                    "loss": loss_value
+                    "loss": loss_value,
+                    **batch_loss_parts,
                 })
 
             train_loss /= len(train_loader)
+            train_loss_parts = {
+                name: (value / len(train_loader)).item()
+                for name, value in train_loss_parts.items()
+            }
             train_losses.append(train_loss)
 
             _val_loss, val_loss_parts = val_loss(model, val_loader, device)
             val_losses.append(_val_loss)
 
-            precision, recall, val_f1, val_iou, p_precision, p_recall, p_f1, bbox_iou, old_f1 = evaluate_maskrcnn_metrics(
+            precision, recall, val_f1, val_iou, p_precision, p_recall, p_f1, bbox_iou, old_f1, mask_ap50 = evaluate_maskrcnn_metrics(
                 model,
                 val_loader,
                 device,
@@ -472,11 +491,20 @@ class Trainer():
             old_f1s.append(old_f1)
             bbox_ious.append(bbox_iou)
 
+            train_loss_summary = ", ".join(
+                f"{name}={value:.4f}"
+                for name, value in sorted(train_loss_parts.items())
+            )
+            val_loss_summary = ", ".join(
+                f"{name}={value:.4f}"
+                for name, value in sorted(val_loss_parts.items())
+            )
             print(
                 f"Epoch {epoch+1:03d} | "
-                f"Train Loss: {train_loss:.4f} | "
-                f"Val Loss: {_val_loss:.4f} | "
+                f"Train Loss: {train_loss:.4f} [{train_loss_summary}] | "
+                f"Val Loss: {_val_loss:.4f} [{val_loss_summary}] | "
                 f"Box IoU: {bbox_iou:.4f} | "
+                f"Mask AP50: {mask_ap50:.4f} | "
                 f"IoU: {val_iou:.4f} | "
                 f"Val P: {precision:.4f} | "
                 f"Val R: {recall:.4f} | "
