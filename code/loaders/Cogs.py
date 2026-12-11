@@ -598,6 +598,8 @@ class DatasetRefiner():
         axs[1].imshow(labels, cmap='gray')
         axs[1].set_title("Labels")
 
+        fig.suptitle(f"Tile: {tile['bounds']}, Res: {tile['res']:.2f}m, Positive: {tile['positive']}")
+
         plt.show()
 
     def _get_region_tiles(self):

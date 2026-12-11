@@ -18,7 +18,6 @@ from shapely.strtree import STRtree
 from helpers.DEMFeatures import dem_laplacian, dem_slope
 from loaders.Cogs import WindowedDataSource
 
-
 DEFAULT_TILE_SIZE = 800
 MIN_NATIVE_RES_FACTOR = 0.25
 MAX_NATIVE_RES_FACTOR = 1.0
