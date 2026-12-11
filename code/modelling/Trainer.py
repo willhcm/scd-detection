@@ -311,7 +311,7 @@ class Trainer():
         bbox_ious = []
         patience = epochs if finetune_encoder else 30
         bad_epochs = 0
-        best_loss = float("inf")
+        best_ap = 0.0
         best_state = None
         best_epoch = -1
         seen_resolutions = []
@@ -511,8 +511,8 @@ class Trainer():
             if scheduler is not None:
                 scheduler.step()
 
-            if _val_loss < best_loss:
-                best_loss = _val_loss
+            if mask_ap50 > best_ap:
+                best_ap = mask_ap50
                 best_epoch = epoch + 1
                 best_state = {
                     key: value.detach().cpu().clone()
@@ -521,7 +521,7 @@ class Trainer():
 
                 print(
                     f"Saved new best model at epoch {best_epoch} "
-                    f"with Val Loss={best_loss:.4f}"
+                    f"with Mask AP50={best_ap:.4f}"
                 )
                 bad_epochs = 0
             else:
@@ -536,20 +536,19 @@ class Trainer():
                    'val_recalls': val_recalls,
                    'val_precisions': val_precisions,
                    'val_ious': val_ious,
-                   'pixel_precisions': pixel_precisions,
-                   'pixel_recalls': pixel_recalls,
-                   'pixel_f1s': pixel_f1s,
-                   'old_f1s': old_f1s,
                    'val_f1s': val_f1s,
-                   'bbox_ious': bbox_ious}
+                   'pixel_recalls': pixel_recalls,
+                   'pixel_precisions': pixel_precisions,
+                   'pixel_f1s': pixel_f1s,
+                   'bbox_ious': bbox_ious,
+                   'Mask AP50': mask_ap50,}
 
         np.savez_compressed(out_path / f"training_metrics_fold_{folded_out_region}.npz", **results)
         np.savez_compressed(
             out_path / "res_size_distributions.npz",
             seen_resolutions=np.asarray(seen_resolutions, dtype=np.float32),
             object_sizes=np.asarray(object_sizes, dtype=np.float32),
-            real_object_diameters=np.concatenate(real_object_diameters),
-        )
+            real_object_diameters=np.concatenate(real_object_diameters))
 
         self.save_model(best_state, out_path, folded_out_region)
 
