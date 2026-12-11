@@ -99,6 +99,13 @@ class Deployer:
         self.scratch_dir = self.cfg.deployer_scratch / self.run_id
         self.scratch_dir.mkdir(parents=True, exist_ok=True)
 
+        for path in [self.cfg.merged_path, self.cfg.labels_path]:
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+
+        for path in [self.cfg.deployer_scratch, self.cfg.predictor_scratch]:
+            Path(path).mkdir(parents=True, exist_ok=True)
+
+
     def predict(self):
         """
         Predicts the probability maps for each resolution in cfg.resolutions using the Mask R-CNN model. Calls ResPredictor for each resolution and returns a dictionary of predictions.
