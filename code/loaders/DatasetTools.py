@@ -9,10 +9,13 @@ generated from detector predictions. The resulting loaders are consumed by
 """
 from os import name
 from random import random
+import geopandas as gpd
+from shapely.geometry import Point
 
 import numpy as np
 import glob
 from pathlib import Path
+import pandas as pd
 import sys
 CODE_DIR = Path("../../code").resolve()
 sys.path.insert(0, str(CODE_DIR))
@@ -20,7 +23,7 @@ from modelling.MaskRCNN import MaskRCNNDataset
 import matplotlib.pyplot as plt
 from sklearn.model_selection import train_test_split
 import pandas as pd
-from scipy.ndimage import label, find_objects
+from scipy.ndimage import label, center_of_mass
 from torch.utils.data import WeightedRandomSampler, DataLoader
 from helpers.MaskRCNNFunctions import collate_fn
 from modelling.Veto import VetoDataset
@@ -165,7 +168,7 @@ class DatasetWrapper():
         # plot the distribution of resolutions and geographies in the training set
         # color parts of each hist bar for positive and negative samples in the geography distribution
         fig, axs = plt.subplots(1, 3, figsize=(25, 10))
-        bins = np.arange(0, 30, 2.5)
+        bins = np.arange(0, 32.5, 2.5)
         axs[0].hist(list(self.train_resolution_distribution.keys()), bins=bins, weights=list(self.train_resolution_distribution.values()))
         axs[0].set_title("Resolution Distribution")
         axs[0].set_xlabel("Resolution (m)")
@@ -190,6 +193,7 @@ class DatasetWrapper():
             axs[0].text(midpoint, positive_count + negative_count / 2, f'{(positive_count+0.0001) / (positive_count+negative_count + 0.0001):.2f}', ha='center', va='center')
         # colour bars in two section based on positive/negative distribution
         axs[1].bar(self.train_geography_distribution.keys(), self.train_geography_distribution.values())
+
         for i, (geography, count) in enumerate(self.train_geography_distribution.items()):
             positive_count = self.geography_positives_distribution.get(geography, {}).get('positive', 0)
             negative_count = self.geography_positives_distribution.get(geography, {}).get('negative', 0)
@@ -520,6 +524,57 @@ class DatasetWrapper():
 
         return stats
 
+
+
+    def get_depression_centres(self, tile):
+        mask = np.squeeze(tile["labels"]) > 0
+        minx, miny, maxx, maxy = tile["bounds"]
+        h, w = mask.shape
+
+        blobs, n = label(mask)
+        centres = center_of_mass(mask, blobs, range(1, n + 1))
+
+        xres = (maxx - minx) / w
+        yres = (maxy - miny) / h
+        return [(minx + (c + 0.5) * xres, maxy - (r + 0.5) * yres) for r, c in centres]
+
+
+    def create_shapefile(self, output_path):
+        """Export the training/validation split as a shapefile for inspection."""
+
+        frames = []
+        for path in self.all_paths:
+            with np.load(path, allow_pickle=True) as tile:
+
+                if not tile["positive"]:
+                    continue
+
+                bounds = tile["bounds"]
+                crs = tile["crs"].item()
+                region = tile["region"].item()
+                centres = self.get_depression_centres(tile)
+
+            if len(centres) == 0:
+                continue
+
+            gdf = gpd.GeoDataFrame(
+                {
+                    "region": region,
+                    "crs": str(crs),
+                    "minx": bounds[0],
+                    "miny": bounds[1],
+                    "maxx": bounds[2],
+                    "maxy": bounds[3],
+                    "path": str(path),
+                },
+                index=range(len(centres)),
+                geometry=[Point(c) for c in centres],
+                crs=crs,
+            )
+            frames.append(gdf.to_crs("EPSG:4326"))
+
+        out = gpd.GeoDataFrame(pd.concat(frames, ignore_index=True), crs="EPSG:4326")
+        out.to_file(output_path, driver="ESRI Shapefile")
 
 
 class VetoDatasetWrapper():
