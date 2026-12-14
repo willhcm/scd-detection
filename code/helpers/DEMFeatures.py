@@ -18,7 +18,7 @@ def dem_laplacian(dem):
     return laplace(dem).astype(np.float32)
 
 
-def derive_dem_bands(dem, sigma_px=12):
+def derive_dem_bands(dem, sigma_px=15):
     dem = np.asarray(dem, dtype=np.float32)
     return np.stack(
         (

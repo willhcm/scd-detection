@@ -270,7 +270,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--input_dir", required=True)
     ap.add_argument("--output_dir", required=True)
-    ap.add_argument("--tile_size", type=int, default=512)
+    ap.add_argument("--tile_size", type=int, default=800)
     ap.add_argument("--stride_frac", type=float, default=1.0)
     ap.add_argument("--sigma_px", type=int, default=12)
     ap.add_argument("--val_frac", type=float, default=0.2)

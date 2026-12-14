@@ -48,7 +48,7 @@ def main():
     parser.add_argument("--scale_max", type=float, default=6.0)
     parser.add_argument("--max_nodata", type=float, default=0.05)
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--image_size", type=int, default=512)
+    parser.add_argument("--image_size", type=int, default=800)
     parser.add_argument("--no_augment", action="store_true")
     parser.add_argument("--sample", action="store_true", help="Balance prepared tiles by region and resolution.")
     parser.add_argument( "--device", type=str, default="cuda" if torch.cuda.is_available() else "cpu")
