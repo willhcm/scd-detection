@@ -195,7 +195,7 @@ def compute_norm_stats(raster_paths, max_res, samples=300, crop=256, seed=42):
         if not valid.any():
             continue
         dem[~valid] = np.median(dem[valid])
-        bands = derive_dem_bands(dem, sigma_px=12)
+        bands = derive_dem_bands(dem, sigma_px=15)
 
         dem_rel = dem - np.median(dem)
         channel_values["DEM"].append(dem_rel.ravel()[::64])
