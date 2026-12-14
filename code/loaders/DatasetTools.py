@@ -22,7 +22,7 @@ from modelling.MaskRCNN import MaskRCNNDataset
 import matplotlib.pyplot as plt
 from sklearn.model_selection import train_test_split
 import pandas as pd
-from scipy.ndimage import label, find_objects
+from scipy.ndimage import label, find_objects, center_of_mass
 from torch.utils.data import WeightedRandomSampler, DataLoader
 from helpers.MaskRCNNFunctions import collate_fn
 from modelling.Veto import VetoDataset
@@ -522,23 +522,56 @@ class DatasetWrapper():
 
         return stats
 
+
+    def get_depression_centres(self, tile):
+        mask = np.squeeze(tile["labels"]) > 0
+        minx, miny, maxx, maxy = tile["bounds"]
+        h, w = mask.shape
+
+        blobs, n = label(mask)
+        centres = center_of_mass(mask, blobs, range(1, n + 1))
+
+        xres = (maxx - minx) / w
+        yres = (maxy - miny) / h
+        return [(minx + (c + 0.5) * xres, maxy - (r + 0.5) * yres) for r, c in centres]
+
+
     def create_shapefile(self, output_path):
         """Export the training/validation split as a shapefile for inspection."""
 
-        records = []
+        frames = []
         for path in self.all_paths:
             with np.load(path, allow_pickle=True) as tile:
+
+                if not tile["positive"]:
+                    continue
+
                 bounds = tile["bounds"]
                 crs = tile["crs"].item()
                 region = tile["region"].item()
-                centre = Point((bounds[0] + bounds[2]) / 2, (bounds[1] + bounds[3]) / 2).transform(crs, "EPSG:4326")
-                records.append({
-                    "centre": centre,
-                    "region": region,
-                    "path": str(path)})
+                centres = self.get_depression_centres(tile)
 
-        gdf = gpd.GeoDataFrame(records, crs="EPSG:4326")
-        gdf.to_file(output_path, driver="ESRI Shapefile")
+            if len(centres) == 0:
+                continue
+
+            gdf = gpd.GeoDataFrame(
+                {
+                    "region": region,
+                    "crs": str(crs),
+                    "minx": bounds[0],
+                    "miny": bounds[1],
+                    "maxx": bounds[2],
+                    "maxy": bounds[3],
+                    "path": str(path),
+                },
+                index=range(len(centres)),
+                geometry=[Point(c) for c in centres],
+                crs=crs,
+            )
+            frames.append(gdf.to_crs("EPSG:4326"))
+
+        out = gpd.GeoDataFrame(pd.concat(frames, ignore_index=True), crs="EPSG:4326")
+        out.to_file(output_path, driver="ESRI Shapefile")
 
 
 
