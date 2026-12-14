@@ -48,6 +48,7 @@ def main():
     parser.add_argument("--scale_max", type=float, default=6.0)
     parser.add_argument("--max_nodata", type=float, default=0.05)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--image_size", type=int, default=512)
     parser.add_argument("--no_augment", action="store_true")
     parser.add_argument("--sample", action="store_true", help="Balance prepared tiles by region and resolution.")
     parser.add_argument( "--device", type=str, default="cuda" if torch.cuda.is_available() else "cpu")
@@ -95,6 +96,7 @@ def main():
         mask_ratio=args.mask_ratio,
         decoder_embed_dim=args.decoder_embed_dim,
         decoder_depth=args.decoder_depth,
+        image_size=args.image_size,
         norm_pix_loss=not args.no_norm_pix_loss,).to(device)
 
     optimizer = torch.optim.AdamW(

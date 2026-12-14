@@ -176,7 +176,8 @@ class MaskRCNN(nn.Module):
         vit_depth=12,
         vit_num_heads=3,
         vit_drop_path_rate=0.2,
-        upgrade_heads=False):
+        upgrade_heads=False,
+        dim=512):
 
         super().__init__()
 
@@ -192,8 +193,8 @@ class MaskRCNN(nn.Module):
             weights=weights,
             weights_backbone="DEFAULT" if pretrained else None)
         
-        self.model.transform.min_size = (512, )
-        self.model.transform.max_size = 512
+        self.model.transform.min_size = (dim, )
+        self.model.transform.max_size = dim
 
         self.in_channels = 4
         self.backbone_name = backbone_name

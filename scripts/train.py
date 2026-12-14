@@ -26,6 +26,7 @@ def main(
     test_size=0.2,
     workers=4,
     pretrained=False,
+    dim=512,
     upgrade_heads=False):
 
     """Train an SCD detection MaskRCNN using the selected training strategy.
@@ -86,6 +87,7 @@ def main(
         vit_depth=vit_depth,
         vit_num_heads=vit_num_heads,
         upgrade_heads=upgrade_heads,
+        dim=dim,
     )
     out_path = REPO_ROOT / "results" / "training" / run
     out_path.mkdir(parents=True, exist_ok=True)
@@ -126,6 +128,7 @@ if __name__ == "__main__":
     parser.add_argument("--batch_size", type=int, default=8, help="Batch size for training.")
     parser.add_argument("--workers", type=int, default=4, help="DataLoader worker processes.")
     parser.add_argument("--run", type=str, default=None, help="Name of the run to save the best model and training metrics.")
+    parser.add_argument("--dim", type=int, default=512, help="Dimension of the input images.")
     parser.add_argument(
         "--pretrained_encoder",
         type=str,
