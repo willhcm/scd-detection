@@ -530,12 +530,10 @@ class DatasetRefiner():
         entries = []
         for path in self._get_region_tiles():
             with np.load(path, allow_pickle=True) as tile:
-                if not tile["positive"]:
-                    continue
                 entries.append((path, self._object_keys(tile), tile["res"].item()))
 
-        # most objects first, finer res breaks ties
-        entries.sort(key=lambda e: (-len(e[1]), e[2]))
+        # most objects first, coarser res breaks ties
+        entries.sort(key=lambda e: (-len(e[1]), -e[2]))
 
         seen, drop = set(), []
         for path, keys, _ in entries:
@@ -560,8 +558,6 @@ class DatasetRefiner():
                 continue
 
             with np.load(path, allow_pickle=True) as tile:
-                if not tile['positive']:
-                    continue
                 self._view_tile(tile)
 
             answer = input(

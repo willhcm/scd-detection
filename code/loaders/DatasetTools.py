@@ -9,6 +9,8 @@ generated from detector predictions. The resulting loaders are consumed by
 """
 from os import name
 from random import random
+import geopandas as gpd
+from shapely.geometry import Point
 
 import numpy as np
 import glob
@@ -165,7 +167,7 @@ class DatasetWrapper():
         # plot the distribution of resolutions and geographies in the training set
         # color parts of each hist bar for positive and negative samples in the geography distribution
         fig, axs = plt.subplots(1, 3, figsize=(25, 10))
-        bins = np.arange(0, 30, 2.5)
+        bins = np.arange(0, 32.5, 2.5)
         axs[0].hist(list(self.train_resolution_distribution.keys()), bins=bins, weights=list(self.train_resolution_distribution.values()))
         axs[0].set_title("Resolution Distribution")
         axs[0].set_xlabel("Resolution (m)")
@@ -519,6 +521,24 @@ class DatasetWrapper():
         self.normalization_stats['max_res'] = self.max_res
 
         return stats
+
+    def create_shapefile(self, output_path):
+        """Export the training/validation split as a shapefile for inspection."""
+
+        records = []
+        for path in self.all_paths:
+            with np.load(path, allow_pickle=True) as tile:
+                bounds = tile["bounds"]
+                crs = tile["crs"].item()
+                region = tile["region"].item()
+                centre = Point((bounds[0] + bounds[2]) / 2, (bounds[1] + bounds[3]) / 2).transform(crs, "EPSG:4326")
+                records.append({
+                    "centre": centre,
+                    "region": region,
+                    "path": str(path)})
+
+        gdf = gpd.GeoDataFrame(records, crs="EPSG:4326")
+        gdf.to_file(output_path, driver="ESRI Shapefile")
 
 
 

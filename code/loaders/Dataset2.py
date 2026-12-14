@@ -12,6 +12,7 @@ from rasterio.enums import Resampling
 from rasterio.features import rasterize
 from rasterio.transform import from_bounds
 from scipy.ndimage import gaussian_filter
+from scipy.stats import qmc
 from shapely.geometry import box
 from shapely.strtree import STRtree
 
@@ -19,11 +20,14 @@ from helpers.DEMFeatures import dem_laplacian, dem_slope
 from loaders.Cogs import WindowedDataSource
 
 DEFAULT_TILE_SIZE = 800
-MIN_NATIVE_RES_FACTOR = 0.25
+MIN_NATIVE_RES_FACTOR = np.float32(1/3)
 MAX_NATIVE_RES_FACTOR = 1.0
+MIN_LABEL_NATIVE_PIXELS = 25
+MIN_LABEL_AREA_M2 = 300.0
 RR_SIGMA_PX = 15
 MAX_TILE_ATTEMPTS = 10
 OVERLAP_SIGMA_MULTIPLIER = 3
+OVERLAP_PX = int(OVERLAP_SIGMA_MULTIPLIER * RR_SIGMA_PX)
 DEFAULT_FEATURES = ("DEM", "DEM_SLOPE", "RR", "LAPLACE")
 
 
@@ -49,14 +53,20 @@ class ShapeLabels:
         self.gdf = self.gdf[self.gdf.geometry.notnull() & ~self.gdf.geometry.is_empty].copy()
         self._proj = None
 
-    def _projected(self, crs):
+    def _projected(self, crs, min_area_m2=None):
         if self._proj is None or self._proj.crs != crs:
             self._proj = self.gdf.to_crs(crs)
-        return self._proj
+        if min_area_m2 is None:
+            return self._proj
 
-    def objects(self, target_crs):
+        min_area_m2 = float(min_area_m2)
+        if not math.isfinite(min_area_m2) or min_area_m2 <= 0:
+            raise ValueError("min_area_m2 must be finite and positive.")
+        return self._proj.loc[self._proj.geometry.area >= min_area_m2]
+
+    def objects(self, target_crs, min_area_m2=None):
         """Return projected label geometries with metadata for tile placement."""
-        gdf = self._projected(target_crs)
+        gdf = self._projected(target_crs, min_area_m2)
         objects = []
         for object_id, geom in enumerate(gdf.geometry):
             if geom is None or geom.is_empty:
@@ -82,13 +92,15 @@ class ShapeLabels:
             )
         return objects
 
-    def rasterise(self, tile_bounds, tile_size, target_crs):
+    def rasterise(self, tile_bounds, tile_size, target_crs, min_area_m2=None):
         """Rasterize labels intersecting a tile to a uint8 binary mask."""
         minx, miny, maxx, maxy = _validate_bounds(tile_bounds)
         if tile_size < 1:
             raise ValueError("tile_size must be positive.")
 
-        gdf = self._projected(target_crs)
+        gdf = self._projected(target_crs, min_area_m2)
+        if gdf.empty:
+            return np.zeros((tile_size, tile_size), dtype=np.uint8)
         hits = gdf.sindex.query(box(minx, miny, maxx, maxy), predicate="intersects")
         shapes = [(geom, 1) for geom in gdf.geometry.iloc[hits] if not geom.is_empty]
         if not shapes:
@@ -198,16 +210,55 @@ def _edge_shift(label, tile_bounds, res, tolerance, shift_px=32):
     return minx + dx, miny + dy, maxx + dx, maxy + dy
 
 
-class SceneTiler:
-    """Build and export scale-normalised tiles from a DEM and optional labels."""
+def dem_layers(dem_source, bounds, tile_size, res, skip_edge_tiles=True):
+    """Build the stacked DEM feature layers for one tile, or None if it runs off the DEM."""
+    minx, miny, maxx, maxy = _validate_bounds(bounds)
+    pad_m = OVERLAP_PX * res
+    padded = (minx - pad_m, miny - pad_m, maxx + pad_m, maxy + pad_m)
+    if skip_edge_tiles and not _bounds_inside(padded, dem_source.bounds):
+        return None
 
-    def __init__(self, dem_source: WindowedDataSource, region: str, label_shp=None):
+    size = tile_size + 2 * OVERLAP_PX
+    # averaging avoids aliasing when pulling the DEM down to a coarser grid
+    method = Resampling.average if res > dem_source.res else Resampling.cubic
+    dem = dem_source.reproject_to_shape(
+        dem_source.crs, padded, size, size, method
+    ).astype(np.float32)
+
+    feats = {"DEM": dem}
+    registry = _feature_registry()
+    for name in DEFAULT_FEATURES[1:]:
+        feats[name] = registry[name](feats)
+
+    crop = slice(OVERLAP_PX, OVERLAP_PX + tile_size)
+    return np.stack([feats[n][crop, crop] for n in DEFAULT_FEATURES]).astype(np.float32)
+
+
+def georeferencing(crs, request):
+    size = request["tile_size"]
+    bounds = np.asarray(request["bounds"], dtype=np.float64)
+    transform = from_bounds(*bounds, size, size)
+    return {
+        "res": np.asarray(request["res"], dtype=np.float32),
+        "crs": np.asarray(str(crs)),
+        "bounds": bounds,
+        # rasterio Affine coefficients: a, b, c, d, e, f
+        "transform": np.asarray(tuple(transform)[:6], dtype=np.float64),
+        "width": np.asarray(size, dtype=np.int32),
+        "height": np.asarray(size, dtype=np.int32),
+    }
+
+
+class SceneTiler:
+    """Build and export scale-normalised positive tiles from a DEM and its labels."""
+
+    def __init__(self, dem_source: WindowedDataSource, region: str, label_shp: ShapeLabels):
         if not isinstance(dem_source, WindowedDataSource):
             raise TypeError("SceneTiler requires a DEM WindowedDataSource.")
         if dem_source.crs is None:
             raise ValueError("DEM source must have a CRS.")
-        if label_shp is not None and not isinstance(label_shp, ShapeLabels):
-            raise TypeError("label_shp must be a ShapeLabels instance or None.")
+        if not isinstance(label_shp, ShapeLabels):
+            raise TypeError("label_shp must be a ShapeLabels instance.")
 
         self.dem_source = dem_source
         self.label_shp = label_shp
@@ -217,15 +268,13 @@ class SceneTiler:
         self.native_resolution = float(dem_source.res)
         if not math.isfinite(self.native_resolution) or self.native_resolution <= 0:
             raise ValueError("DEM source resolution must be finite and positive.")
+        self.min_label_area_m2 = max(
+            self.native_resolution ** 2 * MIN_LABEL_NATIVE_PIXELS,
+            MIN_LABEL_AREA_M2,
+        )
         self.min_tile_res = MIN_NATIVE_RES_FACTOR * self.native_resolution
-        self.layer_names = list(DEFAULT_FEATURES)
-        if label_shp is not None:
-            self.layer_names.append("LABELS")
-        self.layer_index = {name: index for index, name in enumerate(self.layer_names)}
-
-    @property
-    def unlabelled(self):
-        return self.label_shp is None
+        self.layer_names = [*DEFAULT_FEATURES, "LABELS"]
+        self.layer_index = {name: i for i, name in enumerate(self.layer_names)}
 
     def _validate_tile_request(self, tile_size, res):
         if not isinstance(tile_size, (int, np.integer)) or tile_size < 1:
@@ -247,66 +296,11 @@ class SceneTiler:
             raise ValueError(f"{name} must be in [{left}, 1].")
         return value
 
-    def tile_unlabelled(
-        self,
-        tile_size: int = DEFAULT_TILE_SIZE,
-        out_path: str = None,
-        res: float = None,
-        stride_frac: float = 1.0,
-        empty_threshold: float = 0.2,
-        skip_edge_tiles: bool = True):
-        """Export a regular grid of unlabelled DEM tiles."""
-        if not self.unlabelled:
-            raise ValueError("tile_unlabelled() requires SceneTiler(..., label_shp=None).")
-        if out_path is None:
-            raise ValueError("out_path is required.")
-        if res is None:
-            res = self.native_resolution
-        else:
-            res = float(res)
-            if not math.isfinite(res) or res <= 0:
-                raise ValueError("Resolution must be finite and positive.")
-            res = max(res, self.min_tile_res)
-        self._validate_tile_request(tile_size, res)
-        stride_frac = float(stride_frac)
-        if not math.isfinite(stride_frac) or stride_frac <= 0:
-            raise ValueError("stride_frac must be finite and positive.")
-        empty_threshold = self._validate_fraction(empty_threshold, "empty_threshold", True)
-
-        output_dir = Path(out_path)
-        output_dir.mkdir(parents=True, exist_ok=True)
-        tile_width_m = tile_size * res
-        stride_m = tile_width_m * stride_frac
-        minx, miny, maxx, maxy = self.dem_bounds
-        x_positions = np.arange(minx, maxx - tile_width_m + 1e-9, stride_m)
-        y_positions = np.arange(miny, maxy - tile_width_m + 1e-9, stride_m)
-
-        exported = 0
-        skipped = 0
-        tile_counter = 0
-        total = len(x_positions) * len(y_positions)
-        print(f"Tiling unlabelled scene at {res:.3f} m/px, {tile_size}x{tile_size} tiles ({total} candidates)")
-
-        for y0 in y_positions:
-            for x0 in x_positions:
-                bounds = (float(x0), float(y0), float(x0 + tile_width_m), float(y0 + tile_width_m))
-                request = {"bounds": bounds, "res": res, "tile_size": int(tile_size)}
-                tile = self._build_tile(bounds, tile_size, res, skip_edge_tiles=skip_edge_tiles)
-                if tile is None or self._is_mostly_empty(tile, empty_threshold):
-                    skipped += 1
-                    continue
-                name, tile_counter = self._tile_name(output_dir, tile_counter)
-                self._save_unlabelled_tile(tile, request, output_dir, name)
-                exported += 1
-
-        print(f"Done. Exported {exported} unlabelled tiles; skipped {skipped}.")
-
     def tile_and_export(
         self,
         tile_size: int = DEFAULT_TILE_SIZE,
         out_path: str = None,
         obj_frac_range=(0.1, 0.20),
-        negative: float = 0.15,
         seed: int = 42,
         empty_threshold: float = 0.2,
         min_res: float = None,
@@ -319,8 +313,6 @@ class SceneTiler:
         skip_edge_tiles: bool = True,
         region: str = None):
         """Export one scale-normalised tile per label or label group."""
-        if self.unlabelled:
-            raise ValueError("tile_and_export() requires SceneTiler(..., label_shp=...).")
         if out_path is None:
             raise ValueError("out_path is required.")
         if not isinstance(tile_size, (int, np.integer)) or tile_size < 1:
@@ -334,9 +326,6 @@ class SceneTiler:
             or not math.isfinite(obj_frac_max)
         ):
             raise ValueError("obj_frac_range must satisfy 0 < min <= max <= 1.")
-        negative = float(negative)
-        if not math.isfinite(negative) or negative < 0:
-            raise ValueError("negative must be finite and non-negative.")
         empty_threshold = self._validate_fraction(empty_threshold, "empty_threshold", True)
         edge_tolerance = self._validate_fraction(edge_tolerance, "edge_tolerance", True)
         jitter_frac = float(jitter_frac)
@@ -376,7 +365,9 @@ class SceneTiler:
         output_dir = Path(out_path)
         output_dir.mkdir(parents=True, exist_ok=True)
         rng = np.random.default_rng(seed)
-        objects = self.label_shp.objects(self.target_crs)
+        objects = self.label_shp.objects(
+            self.target_crs, min_area_m2=self.min_label_area_m2
+        )
         object_tree = STRtree([obj["geom"] for obj in objects])
         print(f"Found {len(objects)} labelled objects")
 
@@ -396,7 +387,6 @@ class SceneTiler:
         )
 
         exported_positive = 0
-        positive_resolutions = []
         covered = set()
         failures = Counter()
         tile_counter = 0
@@ -433,38 +423,8 @@ class SceneTiler:
             name, tile_counter = self._tile_name(output_dir, tile_counter)
             self._save_tile(tile, request, output_dir, name, positive=True, region=region)
             exported_positive += 1
-            positive_resolutions.append(request["res"])
 
-        negative_target = 0 if negative == 0 else max(1, int(exported_positive * negative))
-        print(f"Sampling {negative_target} negative tiles")
-        exported_negative = 0
-        attempts = 0
-        while exported_negative < negative_target and attempts < negative_target * 100:
-            attempts += 1
-            res = (
-                float(rng.choice(positive_resolutions))
-                if positive_resolutions
-                else self.native_resolution
-            )
-            request = self._random_negative_request(tile_size, res, rng)
-            if request is None:
-                continue
-
-            tile = self._build_tile(request["bounds"], tile_size, request["res"],
-                                    skip_edge_tiles=skip_edge_tiles)
-            if tile is None or self._is_mostly_empty(tile, empty_threshold):
-                continue
-            if tile[self.layer_index["LABELS"]].sum() > 0:
-                continue
-
-            name, tile_counter = self._tile_name(output_dir, tile_counter)
-            self._save_tile(tile, request, output_dir, name, positive=False, region=region)
-            exported_negative += 1
-
-        print(
-            f"Done. {exported_positive} positive, {exported_negative} negative, "
-            f"{sum(failures.values())} objects failed."
-        )
+        print(f"Done. {exported_positive} tiles, {sum(failures.values())} objects failed.")
         if failures:
             print("Failure reasons:", dict(failures))
         print(f"Covered {len(covered)}/{len(objects)} labelled objects.")
@@ -573,58 +533,15 @@ class SceneTiler:
             "object_ids": np.asarray([obj["id"] for obj in group], dtype=np.int32),
         }
 
-    def _random_negative_request(self, tile_size, res, rng):
-        self._validate_tile_request(tile_size, res)
-        tile_width_m = tile_size * res
-        minx, miny, maxx, maxy = self.dem_bounds
-        if maxx - minx <= tile_width_m or maxy - miny <= tile_width_m:
-            return None
-        x0 = rng.uniform(minx, maxx - tile_width_m)
-        y0 = rng.uniform(miny, maxy - tile_width_m)
-        bounds = (x0, y0, x0 + tile_width_m, y0 + tile_width_m)
-        return {"bounds": bounds, "res": float(res), "tile_size": int(tile_size),
-                "group_size": 0, "object_ids": np.empty(0, dtype=np.int32)}
-
     def _build_tile(self, tile_bounds, tile_size, target_res, skip_edge_tiles=True):
         self._validate_tile_request(tile_size, target_res)
-        minx, miny, maxx, maxy = _validate_bounds(tile_bounds)
-        overlap_px = int(OVERLAP_SIGMA_MULTIPLIER * RR_SIGMA_PX)
-        padded_size = tile_size + 2 * overlap_px
-        overlap_m = overlap_px * target_res
-        padded_bounds = (minx - overlap_m, miny - overlap_m,
-                         maxx + overlap_m, maxy + overlap_m)
-
-        if skip_edge_tiles and not _bounds_inside(padded_bounds, self.dem_bounds):
+        layers = dem_layers(self.dem_source, tile_bounds, tile_size, target_res, skip_edge_tiles)
+        if layers is None:
             return None
-
-        # averaging avoids aliasing when pulling the DEM down to a coarser grid
-        resampling = Resampling.average if target_res > self.native_resolution else Resampling.cubic
-        dem_padded = self.dem_source.reproject_to_shape(
-            self.target_crs, padded_bounds, padded_size, padded_size, resampling
-        ).astype(np.float32)
-        available = {"DEM": dem_padded}
-        registry = _feature_registry()
-        for name in self.layer_names:
-            if name in available or name == "LABELS":
-                continue
-            available[name] = registry[name](available)
-
-        crop = slice(overlap_px, overlap_px + tile_size)
-        available = {name: data[crop, crop] for name, data in available.items()}
-
-        if not self.unlabelled:
-            available["LABELS"] = self.label_shp.rasterise(tile_bounds, tile_size, self.target_crs)
-        return np.stack([available[name] for name in self.layer_names], axis=0).astype(np.float32)
-
-    def _save_unlabelled_tile(self, tile_data, request, out_path, name):
-        np.savez_compressed(
-            Path(out_path) / f"{name}.npz",
-            image=tile_data.astype(np.float32),
-            layer_names=np.asarray(self.layer_names),
-            positive=np.asarray(False),
-            region=np.asarray(self.region or "", dtype=np.str_),
-            **self._georeferencing(request),
+        labels = self.label_shp.rasterise(
+            tile_bounds, tile_size, self.target_crs, min_area_m2=self.min_label_area_m2
         )
+        return np.concatenate([layers, labels[None]]).astype(np.float32)
 
     def _save_tile(self, tile_data, request, out_path, name, positive=True, region=None):
         labels = tile_data[self.layer_index["LABELS"]].astype(np.uint8)
@@ -639,22 +556,8 @@ class SceneTiler:
             group_size=np.asarray(request.get("group_size", 0), dtype=np.int32),
             region=np.asarray(region or "", dtype=np.str_),
             positive=np.asarray(positive),
-            **self._georeferencing(request),
+            **georeferencing(self.target_crs, request),
         )
-
-    def _georeferencing(self, request):
-        tile_size = request["tile_size"]
-        bounds = np.asarray(request["bounds"], dtype=np.float64)
-        transform = from_bounds(*bounds, tile_size, tile_size)
-        return {
-            "res": np.asarray(request["res"], dtype=np.float32),
-            "crs": np.asarray(str(self.target_crs)),
-            "bounds": bounds,
-            # rasterio Affine coefficients: a, b, c, d, e, f
-            "transform": np.asarray(tuple(transform)[:6], dtype=np.float64),
-            "width": np.asarray(tile_size, dtype=np.int32),
-            "height": np.asarray(tile_size, dtype=np.int32),
-        }
 
     @staticmethod
     def _edge_label_fraction(label):
@@ -678,3 +581,99 @@ class SceneTiler:
             if not (output_dir / f"{name}.npz").exists():
                 return name, counter + 1
             counter += 1
+
+
+class BackgroundSampler:
+    """Negative tiles from a raster with no labels, equal count per resolution bin.
+
+    Positions and scales come from a scrambled Halton sequence, so tiles spread
+    over the DEM instead of clumping.
+    """
+
+    def __init__(self, dem_source, region, res_range, n_bins=5, log_bins=True, seed=42):
+        lo, hi = map(float, res_range)
+        floor = float(MIN_NATIVE_RES_FACTOR) * float(dem_source.res)
+        if lo < floor * (1 - 1e-6):
+            raise ValueError(f"res_range starts below the minimum of {floor:g}.")
+        if lo >= hi:
+            raise ValueError("res_range must be (low, high) with low < high.")
+
+        self.dem = dem_source
+        self.region = region
+        self.log_bins = log_bins
+        self.seed = seed
+        self.edges = (np.geomspace if log_bins else np.linspace)(lo, hi, n_bins + 1)
+
+    def _blocked(self, bounds):
+        return False
+
+    def run(self, out_path, tiles_per_bin, tile_size=DEFAULT_TILE_SIZE,
+            empty_threshold=0.2, skip_edge_tiles=True, max_tries_factor=50):
+        out = Path(out_path)
+        out.mkdir(parents=True, exist_ok=True)
+        minx, miny, maxx, maxy = self.dem.bounds
+        pad_px = OVERLAP_PX if skip_edge_tiles else 0
+        max_tries = tiles_per_bin * max_tries_factor
+        seeds = np.random.SeedSequence(self.seed).spawn(len(self.edges) - 1)
+
+        for b, ss in enumerate(seeds):
+            lo, hi = self.edges[b], self.edges[b + 1]
+            pts = qmc.Halton(d=3, seed=np.random.default_rng(ss)).random(max_tries)
+            saved = 0
+
+            for u, v, w in pts:
+                res = lo * (hi / lo) ** w if self.log_bins else lo + w * (hi - lo)
+                width = tile_size * res
+                pad = pad_px * res
+                x_span = (maxx - minx) - width - 2 * pad
+                y_span = (maxy - miny) - width - 2 * pad
+                if x_span <= 0 or y_span <= 0:
+                    continue
+
+                x0 = minx + pad + u * x_span
+                y0 = miny + pad + v * y_span
+                bounds = (x0, y0, x0 + width, y0 + width)
+                if self._blocked(bounds):
+                    continue
+
+                layers = dem_layers(self.dem, bounds, tile_size, res, skip_edge_tiles)
+                if layers is None:
+                    continue
+                dem = layers[0]
+                if np.mean((dem == 0) | np.isnan(dem)) > empty_threshold:
+                    continue
+
+                self._save(out / f"{self.region}_bg_{b:02d}_{saved:05d}.npz",
+                           layers, bounds, res, tile_size)
+                saved += 1
+                if saved == tiles_per_bin:
+                    break
+
+            short = "" if saved == tiles_per_bin else "  <-- short"
+            print(f"bin {b} [{lo:.3f}, {hi:.3f}) m/px: {saved}/{tiles_per_bin}{short}")
+
+    def _save(self, path, layers, bounds, res, tile_size):
+        request = {"bounds": bounds, "res": float(res), "tile_size": int(tile_size)}
+        np.savez_compressed(
+            path,
+            image=layers,
+            layer_names=np.asarray(DEFAULT_FEATURES),
+            labels=np.zeros(layers.shape[1:], dtype=np.uint8),
+            scd_pixel_fraction=np.asarray(0.0),
+            object_ids=np.empty(0, dtype=np.int32),
+            group_size=np.asarray(0, dtype=np.int32),
+            region=np.asarray(self.region, dtype=np.str_),
+            positive=np.asarray(False),
+            **georeferencing(self.dem.crs, request),
+        )
+
+
+class LabelledBackgroundSampler(BackgroundSampler):
+    """Same sampling on a labelled raster, rejecting any tile that touches a label."""
+
+    def __init__(self, dem_source, region, labels, **kwargs):
+        super().__init__(dem_source, region, **kwargs)
+        self.label_gdf = labels._projected(dem_source.crs)
+
+    def _blocked(self, bounds):
+        return len(self.label_gdf.sindex.query(box(*bounds), predicate="intersects")) > 0
