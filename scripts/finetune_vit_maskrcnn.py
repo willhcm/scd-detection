@@ -32,6 +32,12 @@ def main():
     parser.add_argument("--vit_depth", type=int, default=12)
     parser.add_argument("--vit_num_heads", type=int, default=3)
     parser.add_argument(
+        "--image_size",
+        type=int,
+        default=800,
+        help="Mask R-CNN input size; use 800 to preserve native 800x800 tiles.",
+    )
+    parser.add_argument(
         "--upgrade_heads",
         action="store_true",
         help="Use deeper, normalized detector heads.",
@@ -55,6 +61,10 @@ def main():
         parser.error("--backbone_lr must be lower than --head_lr")
     if not 0.0 <= args.drop_path_rate < 1.0:
         parser.error("--drop_path_rate must be in [0, 1)")
+    if args.vit_patch_size < 1:
+        parser.error("--vit_patch_size must be positive")
+    if args.image_size < args.vit_patch_size or args.image_size % args.vit_patch_size:
+        parser.error("--image_size must be positive and divisible by --vit_patch_size")
     if args.random_split == (args.folded_out_region is not None):
         parser.error(
             "Choose exactly one of --random_split or --folded_out_region"
@@ -73,6 +83,7 @@ def main():
         vit_num_heads=args.vit_num_heads,
         vit_drop_path_rate=args.drop_path_rate,
         upgrade_heads=args.upgrade_heads,
+        image_size=args.image_size,
     )
     out_path = REPO_ROOT / "results" / "training" / args.run
     out_path.mkdir(parents=True, exist_ok=True)

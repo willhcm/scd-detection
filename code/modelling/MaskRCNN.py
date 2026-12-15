@@ -177,7 +177,7 @@ class MaskRCNN(nn.Module):
         vit_num_heads=3,
         vit_drop_path_rate=0.2,
         upgrade_heads=False,
-        dim=512):
+        image_size=800):
 
         super().__init__()
 
@@ -186,6 +186,15 @@ class MaskRCNN(nn.Module):
         if pretrained and backbone_name != "resnet50":
             raise ValueError(
                 "TorchVision detection weights are only supported with the ResNet-50 backbone.")
+        if image_size < 1:
+            raise ValueError("image_size must be positive")
+        if backbone_name == "vit":
+            if vit_patch_size < 1:
+                raise ValueError("vit_patch_size must be positive")
+            if image_size % vit_patch_size:
+                raise ValueError(
+                    "image_size must be divisible by vit_patch_size for ViT"
+                )
 
         # changed proposal thresholds 
         weights = "DEFAULT" if pretrained else None
@@ -193,8 +202,8 @@ class MaskRCNN(nn.Module):
             weights=weights,
             weights_backbone="DEFAULT" if pretrained else None)
         
-        self.model.transform.min_size = (dim, )
-        self.model.transform.max_size = dim
+        self.model.transform.min_size = (image_size,)
+        self.model.transform.max_size = image_size
 
         self.in_channels = 4
         self.backbone_name = backbone_name
@@ -208,6 +217,8 @@ class MaskRCNN(nn.Module):
                 self._upgrade_heads()
             
         elif backbone_name == "vit":
+            # Keep the 512-based positional grid used by ViTMAE; the encoder
+            # interpolates it to the configured runtime image size.
             self.model.backbone = FiLMBackbone(
                 ViTFPN(
                     in_channels=self.in_channels,

@@ -142,7 +142,7 @@ class Trainer():
         vit_embed_dim=192,
         vit_depth=12,
         vit_num_heads=3,
-        dim=512,
+        image_size=800,
         vit_drop_path_rate=0.1,
         upgrade_heads=False):
 
@@ -170,7 +170,7 @@ class Trainer():
         self.vit_num_heads = vit_num_heads
         self.vit_drop_path_rate = vit_drop_path_rate
         self.upgrade_heads = upgrade_heads
-        self.dim = dim
+        self.image_size = image_size
         self.set_seed(42)
 
     @staticmethod
@@ -254,7 +254,7 @@ class Trainer():
             vit_num_heads=self.vit_num_heads,
             vit_drop_path_rate=self.vit_drop_path_rate,
             upgrade_heads=self.upgrade_heads,
-            dim=self.dim)
+            image_size=self.image_size)
         
         if finetune_vit and self.backbone_name != "vit":
             raise ValueError("ViT fine-tuning requires backbone_name='vit'")
