@@ -111,8 +111,8 @@ These are DEM-specific self-supervised experiments, not pretrained
 general-purpose foundation models. Their encoder weights can initialize a
 matching detector backbone, which is then fine-tuned on labeled SCD tiles.
 Whether that improves detection is an empirical question and remains under
-investigation. A CPC-named entry point remains in `scripts/pretrain.py`, but it
-is not currently connected to an available CPC model/trainer implementation.
+investigation. Run [`scripts/pretrain_prep.py`](scripts/pretrain_prep.py) first
+to create the multiresolution tiles consumed by either training script.
 
 ## Environment
 
@@ -137,8 +137,8 @@ be available on `PATH`. A single-raster input does not use this mosaic step.
   output export.
 - `code/modelling/` — detector and veto architectures, training, and
   experimental models.
-- `code/pretraining/` and `scripts/pretrain*.py` — pretraining datasets and
-  masked-reconstruction experiments.
+- `code/pretraining/` and `scripts/pretrain_{prep,mae,vit}.py` — tile
+  preparation and masked-reconstruction pretraining.
 - `code/loaders/` and `code/helpers/` — input data handling and shared terrain
   features.
 - `code/notebooks/` — exploratory analyses, diagnostics, and figures.

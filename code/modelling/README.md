@@ -9,10 +9,12 @@ The detector can use either its default ResNet-50 backbone or a four-channel
 ConvNeXt V2 Tiny backbone. The dense FCMAE-style pretrainer saves an encoder
 state dictionary that loads strictly into the ConvNeXt detector backbone:
 
+Prepare the unlabeled DEM tiles with `scripts/pretrain_prep.py` as shown in the
+ViT section, then point `--root` at its output directory:
+
 ```bash
 python scripts/pretrain_mae.py \
-  --raster_root /path/to/unlabeled/dems \
-  --labeled_root /path/to/labeled/tiles \
+  --root /path/to/pretraining_tiles \
   --output results/pretraining/convnextv2_tiny_fcmae_encoder.pt
 
 python scripts/train.py \
@@ -23,7 +25,7 @@ python scripts/train.py \
   --run convnextv2_fcmae
 ```
 
-The pretrainer uses the existing DEM crop, augmentation, and normalization
+The pretrainer uses the shared prepared-tile augmentation and normalization
 pipeline. Its normalization statistics are saved alongside the encoder
 checkpoint. This is a dense masked-reconstruction experiment; it does not use
 the original sparse-convolution FCMAE implementation.
@@ -47,16 +49,16 @@ pretrains a small ViT encoder with masked-patch reconstruction; stage two loads
 that encoder into the ViT-backed Mask R-CNN. The detector stores object F1,
 pixel F1/IoU, and box IoU metrics alongside the existing training metrics.
 
-To precompute multiresolution tiles, then pretrain on that output directory,
-run:
+Precompute multiresolution tiles, then use that directory for either
+pretraining model:
 
 ```bash
-python scripts/prepare_pretrain.py \
+python scripts/pretrain_prep.py \
   --input_dir /path/to/dems \
   --output_dir /path/to/pretraining_tiles
 
 python scripts/pretrain_vit.py \
-  --prepared_root /path/to/pretraining_tiles \
+  --root /path/to/pretraining_tiles \
   --output results/pretraining/vit_mae_encoder.pt
 ```
 
@@ -76,14 +78,13 @@ retained only when its bands can produce at least 5 tile windows
 across the train and validation areas combined.
 
 The prepared-tile loader uses the `train/` and `val/` subfolders and can
-optionally balance sampling across source regions and resolutions. `pretrain_mae.py`
-accepts the same `--prepared_root` option. Both pretraining scripts also retain
-their raw raster input options.
+optionally balance sampling across source regions and resolutions. Both
+`pretrain_mae.py` and `pretrain_vit.py` load the `train/` and `val/` subfolders
+from the prepared tile directory passed with `--root`.
 
 ```bash
 python scripts/pretrain_vit.py \
-  --raster_root /path/to/unlabeled/dems \
-  --labeled_root /path/to/labeled/tiles \
+  --root /path/to/pretraining_tiles \
   --output results/pretraining/vit_mae_encoder.pt
 
 python scripts/train.py \
