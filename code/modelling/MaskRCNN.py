@@ -207,6 +207,7 @@ class MaskRCNN(nn.Module):
 
         self.in_channels = 4
         self.backbone_name = backbone_name
+        loss_weights = {'loss_classifier': 2.0, 'loss_box_reg': 1.0, 'loss_mask': 1.0, 'loss_objectness': 1.5, 'loss_rpn_box_reg': 1.0}
 
         self.pretrained = pretrained
  
@@ -217,8 +218,6 @@ class MaskRCNN(nn.Module):
                 self._upgrade_heads()
             
         elif backbone_name == "vit":
-            # Keep the 512-based positional grid used by ViTMAE; the encoder
-            # interpolates it to the configured runtime image size.
             self.model.backbone = FiLMBackbone(
                 ViTFPN(
                     in_channels=self.in_channels,
