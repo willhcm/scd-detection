@@ -74,7 +74,7 @@ class ViTEncoder(nn.Module):
     def __init__(
         self,
         in_channels=4,
-        image_size=512,
+        image_size=800,
         patch_size=16,
         embed_dim=192,
         depth=12,
@@ -82,6 +82,8 @@ class ViTEncoder(nn.Module):
         window_size=16,
         drop_path_rate=0.0,
     ):
+
+        print(f'image_size: {image_size}')
         super().__init__()
         if image_size % patch_size:
             raise ValueError("image_size must be divisible by patch_size")
