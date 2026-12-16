@@ -32,9 +32,7 @@ PAD = 48 # 4 * sigma (12) for gaussian smoothing of RR
 
 
 def _prepared_tile_resolution(archive):
-    if "resolution" in archive:
-        resolution = float(archive["res"])
-    return resolution
+    return float(archive["res"])
 
 def _prepared_tile_values(archive):
     image_key = "data" if "data" in archive else "image"
