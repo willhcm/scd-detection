@@ -1,6 +1,6 @@
 import numpy as np
 from scipy.ndimage import gaussian_filter, laplace, sobel
-
+DEFAULT_FEATURES = ["DEM", "DEM_SLOPE", "RR", "LAPLACE"]
 
 def dem_slope(dem):
     sx = sobel(dem, axis=0)
@@ -89,7 +89,7 @@ def estimate_normalization_stats(
 
             max_res = max(max_res, resolution)
 
-            names = list(tile["layer_names"])
+            names = DEFAULT_FEATURES
             image = tile["image"]
 
             valid = np.isfinite(image).all(axis=0).ravel()
