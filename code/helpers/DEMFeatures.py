@@ -74,6 +74,9 @@ def estimate_normalization_stats(
 
     max_res = 0.0
 
+    if len(paths) > 1000:
+        paths = rng.choice(paths, size=1000, replace=False)
+        
     for path in paths:
         with np.load(path, allow_pickle=False) as tile:
 
