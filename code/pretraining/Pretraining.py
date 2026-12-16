@@ -16,7 +16,7 @@ import numpy as np
 import rasterio
 from torch.utils.data import DataLoader
 from tqdm.auto import tqdm
-
+from helpers.DEMFeatures import estimate_normalization_stats
 from modelling.MaskRCNN import MaskRCNNDataset
 
 
@@ -32,14 +32,15 @@ PAD = 48 # 4 * sigma (12) for gaussian smoothing of RR
 
 
 def _prepared_tile_resolution(archive):
-    resolution_key = "res" if "res" in archive else "resolution_m"
-    return float(np.asarray(archive[resolution_key]).item())
-
+    if "resolution" in archive:
+        resolution = float(archive["resolution"])
+    return resolution
 
 def _prepared_tile_values(archive):
     image_key = "data" if "data" in archive else "image"
     image = np.asarray(archive[image_key], dtype=np.float32)
-    return image, _prepared_tile_resolution(archive)
+    resolution = _prepared_tile_resolution(archive)
+    return image, resolution
 
 
 def prepared_tile_paths(root, split=None):
@@ -57,81 +58,6 @@ def prepared_tile_paths(root, split=None):
     if not paths:
         raise ValueError(f"No prepared .npz tiles found under {tile_dir}")
     return paths
-
-
-def compute_pretrain_norm_stats(
-    tile_paths,
-    samples=300,
-    pixels_per_tile=4096,
-    seed=42,
-):
-    if not tile_paths:
-        raise ValueError("Cannot compute normalization statistics without tiles")
-    if samples < 1 or pixels_per_tile < 1:
-        raise ValueError("samples and pixels_per_tile must be positive")
-
-    rng = np.random.default_rng(seed)
-    selected_indices = rng.choice(
-        len(tile_paths),
-        size=min(samples, len(tile_paths)),
-        replace=False,
-    )
-    channel_values = {name: [] for name in ("DEM", "SLOPE", "RR", "LAPLACE")}
-    max_res = 0.0
-
-    for path in tile_paths:
-        with np.load(path, allow_pickle=False) as archive:
-            resolution = _prepared_tile_resolution(archive)
-        if not np.isfinite(resolution) or resolution <= 0:
-            raise ValueError(f"Invalid tile resolution in {path}: {resolution}")
-        max_res = max(max_res, resolution)
-
-    for index in selected_indices:
-        path = tile_paths[int(index)]
-        with np.load(path, allow_pickle=False) as archive:
-            image, _ = _prepared_tile_values(archive)
-        if image.ndim != 3 or image.shape[0] != len(LAYERS):
-            raise ValueError(
-                f"Expected {len(LAYERS)} DEM bands in {path}, got {image.shape}"
-            )
-
-        dem = image[0]
-        finite_dem = dem[np.isfinite(dem)]
-        if not finite_dem.size:
-            continue
-        sampled = rng.choice(
-            finite_dem,
-            size=min(pixels_per_tile, finite_dem.size),
-            replace=False,
-        )
-        channel_values["DEM"].append(sampled - np.median(finite_dem))
-
-        for name, band in (
-            ("SLOPE", np.power(np.maximum(image[1], 0), 0.25)),
-            ("RR", image[2]),
-            ("LAPLACE", image[3]),
-        ):
-            values = band[np.isfinite(band)]
-            if values.size:
-                sampled = rng.choice(
-                    values,
-                    size=min(pixels_per_tile, values.size),
-                    replace=False,
-                )
-                channel_values[name].append(sampled)
-
-    stats = {"max_res": max_res}
-    for name, chunks in channel_values.items():
-        if not chunks:
-            raise ValueError(f"Could not collect finite samples for {name}")
-        values = np.concatenate(chunks)
-        median = float(np.median(values))
-        q25, q75 = np.percentile(values, [25, 75])
-        iqr = float(q75 - q25)
-        if not np.isfinite(iqr) or iqr <= 0:
-            raise ValueError(f"IQR is zero while computing {name} normalization")
-        stats[name] = {"median": median, "iqr": iqr}
-    return stats
 
 
 _TILE_PATH_PATTERN = re.compile(
@@ -256,7 +182,7 @@ class DEMPretrainDataset(MaskRCNNDataset):
 def build_pretraining_loaders(args):
     train_paths = prepared_tile_paths(args.root, split="train")
     val_paths = prepared_tile_paths(args.root, split="val")
-    norm_stats = compute_pretrain_norm_stats(train_paths, seed=args.seed)
+    norm_stats = estimate_normalization_stats(train_paths, seed=args.seed)
 
     train_dataset = DEMPretrainDataset(
         paths=train_paths,

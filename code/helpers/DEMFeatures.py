@@ -28,3 +28,124 @@ def derive_dem_bands(dem, sigma_px=15):
             dem_laplacian(dem),
         )
     ).astype(np.float32)
+
+def _prepared_tile_resolution(archive):
+    return float(archive["resolution"])
+
+def estimate_normalization_stats(
+    paths,
+    n_pixels_per_tile=10000,
+    seed=42,
+):
+    """
+    Estimate training-set normalization statistics.
+
+    Each training tile contributes approximately the same number
+    of randomly sampled valid pixels.
+
+    DEM is centred independently per tile using its median.
+    Slope is transformed using a fourth-root transform.
+    Outliers are clipped to the 0.5th and 99.5th percentiles.
+
+    Returns:
+        dict containing median/IQR and sample counts for:
+            DEM, SLOPE, LAPLACE, RR
+        Also includes maximum tile resolution.
+    """
+
+    if not paths:
+        raise ValueError("Cannot compute statistics without tiles")
+
+    if n_pixels_per_tile < 1:
+        raise ValueError("n_pixels_per_tile must be positive")
+
+    rng = np.random.default_rng(seed)
+
+    channels = {
+        "DEM": "DEM",
+        "SLOPE": "DEM_SLOPE",
+        "RR": "RR",
+        "LAPLACE": "LAPLACE",
+    }
+
+    samples = {
+        name: [] for name in channels
+    }
+
+    max_res = 0.0
+
+    for path in paths:
+        with np.load(path, allow_pickle=False) as tile:
+
+            resolution = _prepared_tile_resolution(tile)
+
+            if not np.isfinite(resolution) or resolution <= 0:
+                raise ValueError(
+                    f"Invalid resolution in {path}: {resolution}"
+                )
+
+            max_res = max(max_res, resolution)
+
+            names = list(tile["layer_names"])
+            image = tile["image"]
+
+            valid = np.isfinite(image).all(axis=0).ravel()
+            idx = np.flatnonzero(valid)
+
+            if len(idx) == 0:
+                continue
+
+            chosen = rng.choice(
+                idx,
+                size=min(n_pixels_per_tile, len(idx)),
+                replace=False,
+            )
+
+            for channel, layer_name in channels.items():
+
+                band = image[names.index(layer_name)].ravel()
+                vals = band[chosen].astype(np.float64)
+
+                if channel == "SLOPE":
+                    vals = np.power(np.maximum(vals, 0), 0.25)
+
+                elif channel == "DEM":
+                    tile_median = np.median(band[valid])
+                    vals = vals - tile_median
+
+                samples[channel].append(vals)
+
+    stats = {}
+
+    for channel_name, channel_samples in samples.items():
+
+        if not channel_samples:
+            raise RuntimeError(
+                f"No valid samples found for {channel_name}"
+            )
+
+        values = np.concatenate(channel_samples)
+
+        # Clip outliers
+        lower, upper = np.percentile(values, [1, 99])
+        values = np.clip(values, lower, upper)
+
+        # Calculate normalization statistics
+        median = np.median(values)
+        q25, q75 = np.percentile(values, [25, 75])
+        iqr = q75 - q25
+
+        if not np.isfinite(iqr) or iqr <= 0:
+            raise RuntimeError(
+                f"IQR is invalid for {channel_name}: {iqr}"
+            )
+
+        stats[channel_name] = {
+            "median": float(median),
+            "iqr": float(iqr),
+            "n_samples": int(len(values)),
+        }
+
+    stats["max_res"] = float(max_res)
+
+    return stats

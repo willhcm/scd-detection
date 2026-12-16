@@ -80,8 +80,7 @@ class ViTEncoder(nn.Module):
         depth=12,
         num_heads=3,
         window_size=16,
-        drop_path_rate=0.0,
-    ):
+        drop_path_rate=0.1):
 
         print(f'image_size: {image_size}')
         super().__init__()

@@ -11,9 +11,9 @@ class DeployConfig:
     native_res: float = 30
 
     # tiling
-    tile_size: int = 512
+    tile_size: int = 800
     stride_frac: float = 0.75
-    sigma_px: int = 12
+    sigma_px: int = 15
     batch_size: int = 16
 
     # Mask-RCNN detection

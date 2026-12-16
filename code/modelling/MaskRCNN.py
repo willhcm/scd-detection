@@ -135,7 +135,8 @@ class ViTFPN(nn.Module):
         embed_dim=192,
         depth=12,
         num_heads=3,
-        drop_path_rate=0.2):
+        drop_path_rate=0.2,
+        image_size=800):
 
         super().__init__()
         self.body = ViTBackboneBody(
@@ -146,6 +147,7 @@ class ViTFPN(nn.Module):
                 depth=depth,
                 num_heads=num_heads,
                 drop_path_rate=drop_path_rate,
+                image_size=image_size,
             )
         )
         self.fpn = FeaturePyramidNetwork(
@@ -169,7 +171,6 @@ class MaskRCNN(nn.Module):
         self,
         num_classes=2,
         pretrained=False,
-        loss_weights=None,
         backbone_name="resnet50",
         vit_patch_size=16,
         vit_embed_dim=192,
@@ -225,8 +226,9 @@ class MaskRCNN(nn.Module):
                     embed_dim=vit_embed_dim,
                     depth=vit_depth,
                     num_heads=vit_num_heads,
-                    drop_path_rate=vit_drop_path_rate))
-
+                    drop_path_rate=vit_drop_path_rate,
+                    image_size=image_size))
+            
             if upgrade_heads:
                 self._upgrade_heads()
 
@@ -525,7 +527,7 @@ class MaskRCNNDataset(Dataset):
             valid_data = band_data[valid]
 
             fill_value = np.median(valid_data)
-            lo, hi = np.percentile(valid_data, [0.5, 99.5])
+            lo, hi = np.percentile(valid_data, [1, 99])
 
             band_data = np.where(valid, band_data, fill_value)
             band_data = np.clip(band_data, lo, hi)
@@ -563,7 +565,7 @@ class MaskRCNNDataset(Dataset):
         rr = image[band_indices.index(li["RR"])]
         laplace = image[band_indices.index(li["LAPLACE"])]
 
-        slope = np.power(slope, 0.25)
+        slope = np.power(np.maximum(slope, 0), 0.25)
 
         # Robust scaling all (more efficient):
         for band in ['DEM', 'SLOPE', 'RR', 'LAPLACE']:

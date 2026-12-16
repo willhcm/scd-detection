@@ -931,7 +931,7 @@ class ResPredictor():
 
     @staticmethod
     def handle_outliers(band):
-        lo, hi = np.nanpercentile(band, [0.5, 99.5])
+        lo, hi = np.nanpercentile(band, [1, 99])
         band = np.clip(band, lo, hi)
 
         return band
@@ -947,7 +947,7 @@ class ResPredictor():
             band = np.power(band, 0.5)
 
         if name == 'DEM_SLOPE':
-            band = np.power(band, 0.25)
+            band = np.power(np.maximum(band, 0), 0.25)
             name = 'SLOPE'
 
         if name == 'DEM':

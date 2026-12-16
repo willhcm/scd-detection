@@ -28,6 +28,7 @@ from torch.utils.data import WeightedRandomSampler, DataLoader
 from helpers.MaskRCNNFunctions import collate_fn
 from modelling.Veto import VetoDataset
 from helpers.VetoHelpers import VETO_BAND_INDEX, VETO_SCALAR_NAMES, _handle_outliers
+from helpers.DEMFeatures import estimate_normalization_stats
 
 class DatasetWrapper():
     """Prepare detector tiles, splits, sampling, and normalization.
@@ -115,7 +116,7 @@ class DatasetWrapper():
             random_state=42)
             
         self._analyze_dataset()
-        self._estimate_normalization_stats(self.train_paths)
+        self.normalization_stats  = estimate_normalization_stats(self.train_paths)
         return MaskRCNNDataset(self.train_paths, self.normalization_stats, augment=True), MaskRCNNDataset(self.val_paths, self.normalization_stats, augment=False)
 
 
@@ -142,7 +143,7 @@ class DatasetWrapper():
 
 
             self._analyze_dataset()
-            self._estimate_normalization_stats(self.train_paths)
+            self.normalization_stats = estimate_normalization_stats(self.train_paths)
             return MaskRCNNDataset(self.train_paths, self.normalization_stats, augment=True), MaskRCNNDataset(self.val_paths, self.normalization_stats, augment=False)
 
         else:
@@ -155,7 +156,7 @@ class DatasetWrapper():
                     self.test_paths.append(path)
                 
             self._analyze_dataset()
-            self._estimate_normalization_stats(self.train_paths)
+            self.normalization_stats = estimate_normalization_stats(self.train_paths)
 
 
             return (
@@ -415,116 +416,6 @@ class DatasetWrapper():
         # extract positive label from metadata of the image at path
         with np.load(path, allow_pickle=True) as tile:
             return tile['positive'].item()
-
-    def handle_outliers(self, vals):
-        """
-        Clip sampled channel values before normalization statistics are computed.
-
-        The clipped samples are used to derive robust median/IQR statistics
-        for the detector input channels.
-        """
-        for channel in vals:
-            channel_vals = np.concatenate(vals[channel])
-            lower_bound = np.percentile(channel_vals, 0.5)
-            upper_bound = np.percentile(channel_vals, 99.5)
-            for i in range(len(vals[channel])):
-                vals[channel][i] = np.clip(vals[channel][i], lower_bound, upper_bound)
-
-        return vals
-
-    def _estimate_normalization_stats(
-        self,
-        paths,
-        n_pixels_per_tile=10000,
-        seed=42):
-
-        """
-        Estimate training-set normalization statistics.
-
-        Each training tile contributes approximately the same number
-        of randomly sampled valid pixels.
-
-
-        Returns:
-            dict containing median/IQR for:
-                DEM
-                SLOPE
-                LAPLACE
-                RR
-
-        These statistics are stored on the wrapper and later serialized by
-        ``Trainer.save_model`` so inference can normalize tiles identically.
-        """
-
-        rng = np.random.default_rng(seed)
-
-        channels = {
-            "DEM": "DEM",
-            "SLOPE": "DEM_SLOPE", 
-            "RR": "RR",
-            "LAPLACE": "LAPLACE"}
-
-        samples = {
-            name: []
-            for name in channels.keys()
-        }
-
-        for path in paths:
-            with np.load(path, allow_pickle=True) as tile:
-                names = list(tile["layer_names"])
-                image = tile["image"]
-
-                valid = np.isfinite(image).all(axis=0).ravel()
-                idx = np.flatnonzero(valid)
-                if len(idx) == 0:
-                    continue
-
-                chosen = rng.choice(idx, size=min(n_pixels_per_tile, len(idx)), replace=False)
-
-                for channel, layer_name in channels.items():
-                    vals = image[names.index(layer_name)].ravel()[chosen]
-                    if channel == "SLOPE":
-                        vals = np.power(vals, 0.25) 
-                    elif channel == "DEM":
-                        tile_median = np.median(image[names.index(layer_name)].ravel()[valid])
-                        vals = vals - tile_median
-
-                    samples[channel].append(vals)
-
-        self.values = self.handle_outliers(samples)
-        
-        stats = {}
-
-        for channel_name, channel_samples in samples.items():
-
-            if not channel_samples:
-                raise RuntimeError(
-                    f"No valid samples found for {channel_name}"
-                )
-
-            values = np.concatenate(channel_samples)
-
-            median = np.median(values)
-            q25, q75 = np.percentile(values, [25, 75])
-            iqr = q75 - q25
-
-            if iqr == 0:
-                raise RuntimeError(
-                    f"IQR is zero for {channel_name}"
-                )
-
-            stats[channel_name] = {
-                "median": float(median),
-                "iqr": float(iqr),
-                "n_samples": int(len(values)),
-            }
-
-        self.normalization_stats = stats
-        self.normalization_stats['max_res'] = self.max_res
-
-        return stats
-
-
 
     def get_depression_centres(self, tile):
         mask = np.squeeze(tile["labels"]) > 0
