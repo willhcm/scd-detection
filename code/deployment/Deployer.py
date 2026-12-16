@@ -83,6 +83,7 @@ class Deployer:
             self.cfg.mask_threshold,
             model_state_dict.get("backbone_name", "resnet50"),
             upgrade_heads=model_state_dict.get("upgrade_heads", False),
+            encode_resolution=self.cfg.encode_resolution,
         )
 
         self.veto_model = None
@@ -940,11 +941,6 @@ class ResPredictor():
         band = band.astype(np.float32)
 
         band = self.handle_outliers(band)
-
-        if name == "HILLSHADE":
-            flat = np.cos(np.radians(45))
-            band = flat - band
-            band = np.power(band, 0.5)
 
         if name == 'DEM_SLOPE':
             band = np.power(np.maximum(band, 0), 0.25)

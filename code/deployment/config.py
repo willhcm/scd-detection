@@ -19,6 +19,7 @@ class DeployConfig:
     # Mask-RCNN detection
     score_threshold: float = 0.60 # tuned
     mask_threshold: float = 0.00
+    encode_resolution: bool = True # whether to encode the resolution of the input image into the FiLM layers.
 
     # merging across resolutions
     merge_band: int = 1024

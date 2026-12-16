@@ -31,6 +31,7 @@ def main(
     return_raw=False,
     return_provisional=False,
     return_unvetoed=False,
+    skip_resolution=False,
     **config_overrides):
 
     """Run SCD inference from parsed command-line arguments.

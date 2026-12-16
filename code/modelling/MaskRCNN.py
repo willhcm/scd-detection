@@ -64,13 +64,17 @@ class FiLMBackbone(nn.Module):
     Actual implementation of FiLM onto backbone features. Embeds the resolution of the input image, allowing the model to adapt predictions based on this context.
     """
 
-    def __init__(self, backbone_with_fpn):
+    def __init__(self, backbone_with_fpn, encode_resolution=True):
         super().__init__()
+        print(f"FiLMBackbone: encode_resolution={encode_resolution}")
         self.body = backbone_with_fpn.body
         self.fpn = backbone_with_fpn.fpn
         self.out_channels = backbone_with_fpn.out_channels
 
-        self.film = ResolutionFiLM(out_channels=self.out_channels)
+        if encode_resolution:
+            self.film = ResolutionFiLM(out_channels=self.out_channels)
+        else:
+            self.film = None
         self._cond = None
 
     def set_condition(self, cond):
@@ -84,7 +88,10 @@ class FiLMBackbone(nn.Module):
                 (str(index), feature) for index, feature in enumerate(feats)
             )
         feats = self.fpn(feats)
-
+        
+        if self.film is None:
+            return feats
+        
         if self._cond is None:
             return feats
 
@@ -178,7 +185,8 @@ class MaskRCNN(nn.Module):
         vit_num_heads=3,
         vit_drop_path_rate=0.2,
         upgrade_heads=False,
-        image_size=800):
+        image_size=800, 
+        encode_resolution=True):
 
         super().__init__()
 
@@ -227,7 +235,8 @@ class MaskRCNN(nn.Module):
                     depth=vit_depth,
                     num_heads=vit_num_heads,
                     drop_path_rate=vit_drop_path_rate,
-                    image_size=image_size))
+                    image_size=image_size), 
+                    encode_resolution=encode_resolution)
             
             if upgrade_heads:
                 self._upgrade_heads()
