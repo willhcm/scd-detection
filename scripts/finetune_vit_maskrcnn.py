@@ -31,7 +31,7 @@ def main():
     parser.add_argument("--vit_embed_dim", type=int, default=192)
     parser.add_argument("--vit_depth", type=int, default=12)
     parser.add_argument("--vit_num_heads", type=int, default=3)
-    parser.add_argument('skip_resolution', action='store_false', help='Whether to encode the resolution of the input image into the FiLM layers.')
+    parser.add_argument('skip_resolution', action='store_true', help='Whether to encode the resolution of the input image into the FiLM layers.')
     parser.add_argument(
         "--image_size",
         type=int,
