@@ -30,7 +30,7 @@ def derive_dem_bands(dem, sigma_px=15):
     ).astype(np.float32)
 
 def _prepared_tile_resolution(archive):
-    return float(archive["resolution"])
+    return float(archive["res"])
 
 def estimate_normalization_stats(
     paths,
@@ -76,7 +76,7 @@ def estimate_normalization_stats(
 
     if len(paths) > 1000:
         paths = rng.choice(paths, size=1000, replace=False)
-        
+
     for path in paths:
         with np.load(path, allow_pickle=False) as tile:
 
