@@ -39,7 +39,6 @@ def main():
     parser.add_argument("--workers", type=int, default=8)
     parser.add_argument("--warmup_epochs", type=int, default=5)
     parser.add_argument("--val_split", type=float, default=0.2)
-    parser.add_argument("--crop", type=int, default=512)
     parser.add_argument("--patch_size", type=int, choices=(32,), default=32)
     parser.add_argument("--mask_ratio", type=float, default=0.60)
     parser.add_argument("--decoder_embed_dim", type=int, default=800)

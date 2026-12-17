@@ -44,8 +44,8 @@ class ConvNeXtV2FCMAE(nn.Module):
         mask_ratio=0.6,
         decoder_embed_dim=512,
         decoder_depth=1,
-        norm_pix_loss=True,
-    ):
+        norm_pix_loss=True):
+        
         super().__init__()
         if patch_size != 32:
             raise ValueError("ConvNeXtV2Tiny FCMAE requires patch_size=32.")

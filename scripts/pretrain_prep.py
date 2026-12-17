@@ -92,8 +92,6 @@ def read_tile(src, col, row, foot, full, scale):
                    resampling=method, masked=True)
     return arr.astype("float32").filled(np.nan)
 
-
-
 def process_tile(job, path, scale, res, foot, full, tile_size, sigma_px, out_dir, max_zero=0.25):
     split, c, r = job
     src = get_src(path)

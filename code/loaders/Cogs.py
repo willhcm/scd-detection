@@ -713,8 +713,6 @@ class DatasetRefiner():
                 continue
 
             with np.load(path, allow_pickle=True) as tile:
-                if not tile['positive']:
-                    continue
                 self._view_tile(tile)
 
             answer = input(
@@ -741,17 +739,17 @@ class DatasetRefiner():
 
     def _view_tile(self, tile):
         # view a specific tile
-        image = tile['image']
+        image = tile['image'][:2]
         labels = tile['labels']
 
-        fig, axs = plt.subplots(1, 6, figsize=(15, 10))
+        fig, axs = plt.subplots(1, 3, figsize=(15, 10))
 
         for i, band in enumerate(image):
-            axs[i].imshow(band, cmap='gray')
+            axs[i].imshow(band, cmap='terrain')
             axs[i].set_title(f"Band {i}")
 
-        axs[5].imshow(labels, cmap='gray')
-        axs[5].set_title("Labels")
+        axs[2].imshow(labels, cmap='gray')
+        axs[2].set_title("Labels")
 
         plt.show()
 

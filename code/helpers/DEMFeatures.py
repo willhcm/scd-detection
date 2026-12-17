@@ -90,7 +90,7 @@ def estimate_normalization_stats(
             max_res = max(max_res, resolution)
 
             names = DEFAULT_FEATURES
-            image = tile.get("image") or tile.get("data")
+            image = tile.get("image") if tile.get("image") is not None else tile.get("data")
 
             valid = np.isfinite(image).all(axis=0).ravel()
             idx = np.flatnonzero(valid)
