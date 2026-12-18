@@ -311,7 +311,8 @@ class Trainer():
         pixel_precisions = []
         pixel_recalls = []
         pixel_f1s = []
-        old_f1s = []
+        mask_ap50s = []
+        roc_aucs = []
         bbox_ious = []
         patience = epochs if finetune_encoder else 30
         bad_epochs = 0
@@ -472,51 +473,48 @@ class Trainer():
             }
             train_losses.append(train_loss)
 
-            _val_loss, val_loss_parts = val_loss(model, val_loader, device)
+            _val_loss, _ = val_loss(model, val_loader, device)
             val_losses.append(_val_loss)
 
-            precision, recall, val_f1, val_iou, p_precision, p_recall, p_f1, bbox_iou, old_f1, mask_ap50 = evaluate_maskrcnn_metrics(
+            metrics = evaluate_maskrcnn_metrics(
                 model,
                 val_loader,
                 device,
                 mask_thresh=0.50,
-                score_thresh=0.50
-            )
+                score_thresh=0.50)
 
-            val_precisions.append(precision)
-            val_recalls.append(recall)
-            val_f1s.append(val_f1)
-            val_ious.append(val_iou)
-            pixel_precisions.append(p_precision)
-            pixel_recalls.append(p_recall)
-            pixel_f1s.append(p_f1)
-            old_f1s.append(old_f1)
-            bbox_ious.append(bbox_iou)
 
-            train_loss_summary = ", ".join(
-                f"{name}={value:.4f}"
-                for name, value in sorted(train_loss_parts.items())
-            )
-            val_loss_summary = ", ".join(
-                f"{name}={value:.4f}"
-                for name, value in sorted(val_loss_parts.items())
-            )
+
+            val_precisions.append(metrics["object_precision"])
+            val_recalls.append(metrics["object_recall"])
+            val_f1s.append(metrics["object_f1"])
+            val_ious.append(metrics["pixel_iou"])
+            pixel_precisions.append(metrics["pixel_precision"])
+            pixel_recalls.append(metrics["pixel_recall"])
+            pixel_f1s.append(metrics["pixel_f1"])
+            bbox_ious.append(metrics["mean_box_iou"])
+            mask_ap50s.append(metrics["mask_ap50"])
+            roc_aucs.append(metrics["roc_auc"])
+
             print(
                 f"Epoch {epoch+1:03d} | "
-                f"Train Loss: {train_loss:.4f} [{train_loss_summary}] | "
-                f"Val Loss: {_val_loss:.4f} [{val_loss_summary}] | "
-                f"Box IoU: {bbox_iou:.4f} | "
-                f"Mask AP50: {mask_ap50:.4f} | "
-                f"IoU: {val_iou:.4f} | "
-                f"Val P: {precision:.4f} | "
-                f"Val R: {recall:.4f} | "
-                f"Val F1: {val_f1:.4f} | ")
+                f"Train Loss: {train_loss:.4f} | "
+                f"Val Loss: {_val_loss:.4f} | "
+                f"Box IoU: {metrics['mean_box_iou']:.4f} | "
+                f"Mask AP50: {metrics['mask_ap50']:.4f} | "
+                f"IoU: {metrics['pixel_iou']:.4f} | "
+                f"Val P: {metrics['object_precision']:.4f} | "
+                f"Val R: {metrics['object_recall']:.4f} | "
+                f"Val F1: {metrics['object_f1']:.4f} | "
+                f'FP: {metrics["fp"]} | '
+                f'FN: {metrics["fn"]} | '
+                f'TP: {metrics["tp"]} | ')
 
             if scheduler is not None:
                 scheduler.step()
 
-            if mask_ap50 > best_ap:
-                best_ap = mask_ap50
+            if metrics['mask_ap50'] > best_ap:
+                best_ap = metrics['mask_ap50']
                 best_epoch = epoch + 1
                 best_state = {
                     key: value.detach().cpu().clone()
@@ -545,7 +543,8 @@ class Trainer():
                    'pixel_precisions': pixel_precisions,
                    'pixel_f1s': pixel_f1s,
                    'bbox_ious': bbox_ious,
-                   'Mask AP50': mask_ap50,}
+                   'roc_aucs': roc_aucs,
+                   'Mask AP50': mask_ap50s,}
 
         np.savez_compressed(out_path / f"training_metrics_fold_{folded_out_region}.npz", **results)
         np.savez_compressed(
@@ -575,8 +574,7 @@ class Trainer():
                 out_path=fold_out_path,
                 epochs=epochs,
                 batch_size=batch_size,
-                num_workers=num_workers,
-            )
+                num_workers=num_workers)
 
         np.savez_compressed(out_path / "LORO_CV_results.npz", **results)
         

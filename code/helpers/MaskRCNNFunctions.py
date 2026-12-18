@@ -10,6 +10,7 @@ CODE_DIR = Path("../../../code").resolve()
 sys.path.insert(0, str(CODE_DIR))
 from modelling.ViT import DropPath
 from torchvision.ops import box_iou
+from scipy.stats import rankdata
 
 # AI assistance with:
 
@@ -101,38 +102,6 @@ def object_f1_from_boxes(pred_boxes, gt_boxes, iou_thresh=0.5):
 
     return tp, n_pred - tp, n_gt - tp
 
-
-def old_object_f1_from_boxes(pred_boxes, gt_boxes, iou_thresh=0.3):
-    n_pred, n_gt = len(pred_boxes), len(gt_boxes)
-    if n_pred == 0 or n_gt == 0:
-        return 0, n_pred, n_gt
-
-    ious = box_iou(pred_boxes, gt_boxes)
-    taken = torch.zeros(n_gt, dtype=torch.bool, device=ious.device)
-    tp = 0
-
-    for i in range(n_pred):
-        row = ious[i].masked_fill(taken, -1)
-        j = row.argmax()
-        if row[j] >= iou_thresh:
-            taken[j] = True
-            tp += 1
-            continue
-
-        # no IoU match, try centroid inside an unmatched gt box
-        x1, y1, x2, y2 = pred_boxes[i]
-        cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
-        inside = (
-            (gt_boxes[:, 0] <= cx) & (cx <= gt_boxes[:, 2])
-            & (gt_boxes[:, 1] <= cy) & (cy <= gt_boxes[:, 3])
-            & ~taken
-        )
-        if inside.any():
-            taken[inside.nonzero()[0, 0]] = True
-            tp += 1
-
-    return tp, n_pred - tp, n_gt - tp
-
 def merge_masks(masks, h, w):
     # union of instance masks -> single binary mask
     if masks.shape[0] == 0:
@@ -169,14 +138,25 @@ def _mask_average_precision_101(scores, true_positives, num_ground_truth):
     return float(np.mean(interpolated_precisions))
 
 
+
+def roc_auc_from_scores(scores, true_positives):
+    scores = np.asarray(scores, dtype=np.float64)
+    labels = np.asarray(true_positives, dtype=bool)
+    n_pos = labels.sum()
+    n_neg = len(labels) - n_pos
+    if n_pos == 0 or n_neg == 0:
+        return None
+
+    ranks = rankdata(scores)
+    return float((ranks[labels].sum() - n_pos * (n_pos + 1) / 2) / (n_pos * n_neg))
+
 def evaluate_maskrcnn_metrics(model, val_loader, device, mask_thresh=0.5, score_thresh=0.5):
     model.eval()
     non_blocking = torch.device(device).type == "cuda"
 
-    tp = fp = fn = 0           # object level
-    ptp = pfp = pfn = 0        # pixel level, global counts
+    tp = fp = fn = 0 # object level
+    ptp = pfp = pfn = 0  # pixel level, global counts
     box_ious = []
-    old_tp = old_fp = old_fn = 0   # object level, old definition
     ap_scores = []
     ap_true_positives = []
     ap_num_ground_truth = 0
@@ -255,12 +235,7 @@ def evaluate_maskrcnn_metrics(model, val_loader, device, mask_thresh=0.5, score_
                     tp += a
                     fp += b
                     fn += c
-
-                    x, y, z = old_object_f1_from_boxes(pred_boxes, gt_boxes, iou_thresh=0.3)
-                    old_tp += x
-                    old_fp += y
-                    old_fn += z
-
+                    
                     pred = merge_masks(pred_masks, h, w)
                     gt = merge_masks(gt_masks, h, w)
 
@@ -281,31 +256,24 @@ def evaluate_maskrcnn_metrics(model, val_loader, device, mask_thresh=0.5, score_
     p_f1 = 2 * ptp / (2 * ptp + pfp + pfn + eps)
     pixel_iou = ptp / (ptp + pfp + pfn + eps)
 
-    old_f1 = 2 * old_tp / (2 * old_tp + old_fp + old_fn + eps)
-
     mean_box_iou = float(np.mean(box_ious)) if box_ious else 0.0
-    mask_ap50 = _mask_average_precision_101(
-        ap_scores,
-        ap_true_positives,
-        ap_num_ground_truth,
-    )
+    mask_ap50 = _mask_average_precision_101(ap_scores, ap_true_positives, ap_num_ground_truth)
+    roc_auc = roc_auc_from_scores(ap_scores, ap_true_positives)
 
-    return (
-        precision,
-        recall,
-        f1,
-        pixel_iou,
-        p_precision,
-        p_recall,
-        p_f1,
-        mean_box_iou,
-        old_f1,
-        mask_ap50,
-    )
-
-# ai assistance with mask rcnn train functionality and helper functions. original code repo from paper is hard to understand
-# ChatGPT and Claude Sonnet 5 used - whenever I have said AI is used its these models.
-
+    return {
+        "object_precision": precision,
+        "object_recall": recall,
+        "object_f1": f1,
+        "pixel_precision": p_precision,
+        "pixel_recall": p_recall,
+        "pixel_f1": p_f1,
+        "pixel_iou": pixel_iou,
+        "mean_box_iou": mean_box_iou,
+        "mask_ap50": mask_ap50,
+        "roc_auc": roc_auc,
+        "tp": tp,
+        "fp": fp,
+        "fn": fn}
 
 def build_staged_optimizer(model, weight_decay=1e-4):
     """
