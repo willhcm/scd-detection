@@ -144,7 +144,8 @@ class Trainer():
         vit_num_heads=3,
         image_size=800,
         vit_drop_path_rate=0.1,
-        upgrade_heads=False):
+        upgrade_heads=False,
+        encode_resolution=None):
 
         """Create a trainer and connect it to a dataset wrapper.
 
