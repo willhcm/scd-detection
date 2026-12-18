@@ -625,7 +625,7 @@ class Deployer:
             if p.exists():
                 shutil.rmtree(p, onerror=report)
 
-        if not self.cfg.to_veto:
+        if self.cfg.to_veto:
             if Path(self.postprocessor.dem_source.temp_path).exists():
                 os.unlink(self.postprocessor.dem_source.temp_path) # remove the temporary DEM file created by the PostProcessor's WindowedDataSource
 
