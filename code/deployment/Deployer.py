@@ -923,6 +923,7 @@ class ResPredictor():
         finally:
             if progress is not None:
                 progress.close()
+            print('shutting down thread pools and removing temporary DEM file')
             self._filt_pool.shutdown()
             self._norm_pool.shutdown()
             os.remove(dem_source.temp_path)

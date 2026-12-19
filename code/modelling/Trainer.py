@@ -314,8 +314,6 @@ class Trainer():
         pixel_f1s = []
         mask_ap50s = []
         roc_aucs = []
-        tprs = []
-        fprs = []
         bbox_ious = []
         patience = epochs if finetune_encoder else 30
         bad_epochs = 0
@@ -498,8 +496,6 @@ class Trainer():
             bbox_ious.append(metrics["mean_box_iou"])
             mask_ap50s.append(metrics["mask_ap50"])
             roc_aucs.append(metrics["roc_auc"])
-            tprs.append(metrics["tpr"])
-            fprs.append(metrics["fpr"])
 
             print(
                 f"Epoch {epoch+1:03d} | "
@@ -525,6 +521,8 @@ class Trainer():
                     key: value.detach().cpu().clone()
                     for key, value in model.state_dict().items()
                 }
+
+                tpr, fpr = metrics['tpr'], metrics['fpr']
 
                 print(
                     f"Saved new best model at epoch {best_epoch} "
