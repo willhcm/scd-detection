@@ -263,7 +263,7 @@ def evaluate_maskrcnn_metrics(model, val_loader, device, mask_thresh=0.5, score_
 
     mean_box_iou = float(np.mean(box_ious)) if box_ious else 0.0
     mask_ap50 = _mask_average_precision_101(ap_scores, ap_true_positives, ap_num_ground_truth)
-    roc_auc, (tpr, fpr) = roc_auc(ap_scores, ap_true_positives)
+    roc_auc_val, (tpr, fpr) = roc_auc(ap_scores, ap_true_positives)
 
     return {
         "object_precision": precision,
@@ -275,7 +275,7 @@ def evaluate_maskrcnn_metrics(model, val_loader, device, mask_thresh=0.5, score_
         "pixel_iou": pixel_iou,
         "mean_box_iou": mean_box_iou,
         "mask_ap50": mask_ap50,
-        "roc_auc": roc_auc,
+        "roc_auc": roc_auc_val,
         "tp": tp,
         "fp": fp,
         "fn": fn,
