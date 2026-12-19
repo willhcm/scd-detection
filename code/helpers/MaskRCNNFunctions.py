@@ -138,17 +138,22 @@ def _mask_average_precision_101(scores, true_positives, num_ground_truth):
     return float(np.mean(interpolated_precisions))
 
 
+def roc_auc(scores, labels):
+    scores = np.asarray(scores, dtype=float)
+    labels = np.asarray(labels, dtype=bool)
 
-def roc_auc_from_scores(scores, true_positives):
-    scores = np.asarray(scores, dtype=np.float64)
-    labels = np.asarray(true_positives, dtype=bool)
     n_pos = labels.sum()
-    n_neg = len(labels) - n_pos
+    n_neg = labels.size - n_pos
     if n_pos == 0 or n_neg == 0:
-        return None
+        return None, (np.array([]), np.array([]))
+
+    order = np.argsort(-scores, kind="stable")
+    tpr = np.cumsum(labels[order]) / n_pos
+    fpr = np.cumsum(~labels[order]) / n_neg
 
     ranks = rankdata(scores)
-    return float((ranks[labels].sum() - n_pos * (n_pos + 1) / 2) / (n_pos * n_neg))
+    auc = (ranks[labels].sum() - n_pos * (n_pos + 1) / 2) / (n_pos * n_neg)
+    return float(auc), (tpr, fpr)
 
 def evaluate_maskrcnn_metrics(model, val_loader, device, mask_thresh=0.5, score_thresh=0.5):
     model.eval()
@@ -258,7 +263,7 @@ def evaluate_maskrcnn_metrics(model, val_loader, device, mask_thresh=0.5, score_
 
     mean_box_iou = float(np.mean(box_ious)) if box_ious else 0.0
     mask_ap50 = _mask_average_precision_101(ap_scores, ap_true_positives, ap_num_ground_truth)
-    roc_auc = roc_auc_from_scores(ap_scores, ap_true_positives)
+    roc_auc, (tpr, fpr) = roc_auc(ap_scores, ap_true_positives)
 
     return {
         "object_precision": precision,
@@ -273,7 +278,9 @@ def evaluate_maskrcnn_metrics(model, val_loader, device, mask_thresh=0.5, score_
         "roc_auc": roc_auc,
         "tp": tp,
         "fp": fp,
-        "fn": fn}
+        "fn": fn,
+        "tpr": tpr,
+        "fpr": fpr}
 
 def build_staged_optimizer(model, weight_decay=1e-4):
     """

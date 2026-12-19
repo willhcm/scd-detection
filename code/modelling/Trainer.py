@@ -314,6 +314,8 @@ class Trainer():
         pixel_f1s = []
         mask_ap50s = []
         roc_aucs = []
+        tprs = []
+        fprs = []
         bbox_ious = []
         patience = epochs if finetune_encoder else 30
         bad_epochs = 0
@@ -496,6 +498,8 @@ class Trainer():
             bbox_ious.append(metrics["mean_box_iou"])
             mask_ap50s.append(metrics["mask_ap50"])
             roc_aucs.append(metrics["roc_auc"])
+            tprs.append(metrics["tpr"])
+            fprs.append(metrics["fpr"])
 
             print(
                 f"Epoch {epoch+1:03d} | "
@@ -545,7 +549,10 @@ class Trainer():
                    'pixel_f1s': pixel_f1s,
                    'bbox_ious': bbox_ious,
                    'roc_aucs': roc_aucs,
-                   'Mask AP50': mask_ap50s,}
+                   'Mask AP50': mask_ap50s,
+                   'tprs': tprs,
+                   'fprs': fprs,
+                   'best_epoch': best_epoch,}
 
         np.savez_compressed(out_path / f"training_metrics_fold_{folded_out_region}.npz", **results)
         np.savez_compressed(
