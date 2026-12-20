@@ -548,9 +548,9 @@ class Trainer():
                    'bbox_ious': bbox_ious,
                    'roc_aucs': roc_aucs,
                    'Mask AP50': mask_ap50s,
-                   'tprs': tprs,
-                   'fprs': fprs,
-                   'best_epoch': best_epoch,}
+                   'best_epoch': best_epoch,
+                   'tpr': tpr,
+                   'fpr': fpr}
 
         np.savez_compressed(out_path / f"training_metrics_fold_{folded_out_region}.npz", **results)
         np.savez_compressed(
