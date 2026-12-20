@@ -138,149 +138,129 @@ def _mask_average_precision_101(scores, true_positives, num_ground_truth):
     return float(np.mean(interpolated_precisions))
 
 
-def roc_auc(scores, labels):
-    scores = np.asarray(scores, dtype=float)
-    labels = np.asarray(labels, dtype=bool)
+FP_GRID = np.linspace(0, 5, 51)        # false positives per image
+RECALL_GRID = np.linspace(0, 1, 101)
 
-    n_pos = labels.sum()
-    n_neg = labels.size - n_pos
-    if n_pos == 0 or n_neg == 0:
-        return None, (np.array([]), np.array([]))
+def detection_curves(scores, hits, n_gt, n_images):
+    """AP, FROC (recall at fixed FP/image) and PR (precision at fixed recall)."""
+    if n_gt == 0 or len(scores) == 0:
+        return 0.0, np.zeros_like(FP_GRID), np.zeros_like(RECALL_GRID)
 
-    order = np.argsort(-scores, kind="stable")
-    tpr = np.cumsum(labels[order]) / n_pos
-    fpr = np.cumsum(~labels[order]) / n_neg
+    order = np.argsort(-np.asarray(scores), kind="stable")
+    hit = np.asarray(hits, dtype=bool)[order]
+    tp_cum = np.cumsum(hit)
+    fp_cum = np.cumsum(~hit)
 
-    ranks = rankdata(scores)
-    auc = (ranks[labels].sum() - n_pos * (n_pos + 1) / 2) / (n_pos * n_neg)
-    return float(auc), (tpr, fpr)
+    recall = tp_cum / n_gt
+    precision = tp_cum / (tp_cum + fp_cum)
+    fppi = fp_cum / max(n_images, 1)
+
+    # recall reached without exceeding x false positives per image
+    idx = np.searchsorted(fppi, FP_GRID, side="right")
+    froc = np.where(idx > 0, recall[np.maximum(idx - 1, 0)], 0.0)
+
+    envelope = np.maximum.accumulate(precision[::-1])[::-1]
+    idx = np.searchsorted(recall, RECALL_GRID, side="left")
+    pr = np.where(idx < len(recall), envelope[np.minimum(idx, len(recall) - 1)], 0.0)
+
+    return float(pr.mean()), froc, pr
+
 
 def evaluate_maskrcnn_metrics(model, val_loader, device, mask_thresh=0.5, score_thresh=0.5):
     model.eval()
     non_blocking = torch.device(device).type == "cuda"
 
-    tp = fp = fn = 0 # object level
-    ptp = pfp = pfn = 0  # pixel level, global counts
+    ptp = pfp = pfn = 0
     box_ious = []
-    ap_scores = []
-    ap_true_positives = []
-    ap_num_ground_truth = 0
+    scores_all, hits_all = [], []
+    n_gt = n_images = 0
+
     roi_heads = model.model.roi_heads
-    previous_score_thresh = roi_heads.score_thresh
+    old_thresh = roi_heads.score_thresh
     roi_heads.score_thresh = 0.0
 
     try:
         with torch.no_grad():
             for images, targets in val_loader:
                 res = torch.stack([t["resolution"] for t in targets]).to(
-                    device,
-                    non_blocking=non_blocking,
-                )
+                    device, non_blocking=non_blocking)
                 outputs = model(
-                    [
-                        im.to(device, non_blocking=non_blocking)
-                        for im in images
-                    ],
-                    resolutions=res,
-                )
+                    [im.to(device, non_blocking=non_blocking) for im in images],
+                    resolutions=res)
 
                 for image, out, tgt in zip(images, outputs, targets):
                     h, w = image.shape[-2:]
+                    n_images += 1
 
-                    all_pred_scores = out["scores"].detach().cpu()
-                    all_pred_masks = out["masks"].detach().cpu()[:, 0] >= mask_thresh
+                    scores = out["scores"].detach().cpu().numpy()
+                    order = np.argsort(-scores, kind="stable")
+                    scores = scores[order]
+                    pred_masks = (out["masks"].detach().cpu()[:, 0] >= mask_thresh)[order]
+                    pred_boxes = out["boxes"].detach().cpu()[order]
                     gt_masks = tgt["masks"].detach().cpu().bool()
-
-                    pred_masks_flat = all_pred_masks.flatten(1).numpy()
-                    gt_masks_flat = gt_masks.flatten(1).numpy()
-                    pred_masks_packed = np.packbits(pred_masks_flat, axis=1)
-                    gt_masks_packed = np.packbits(gt_masks_flat, axis=1)
-                    pred_mask_areas = pred_masks_flat.sum(axis=1)
-                    gt_mask_areas = gt_masks_flat.sum(axis=1)
-                    matched_gt = np.zeros(len(gt_masks), dtype=bool)
-                    ap_num_ground_truth += len(gt_masks)
-
-                    pred_scores_np = all_pred_scores.numpy()
-                    for pred_index in np.argsort(-pred_scores_np, kind="stable"):
-                        ap_scores.append(float(pred_scores_np[pred_index]))
-                        if len(gt_masks) == 0:
-                            ap_true_positives.append(False)
-                            continue
-
-                        intersections = _MASK_AP_BYTE_POPCOUNT[
-                            np.bitwise_and(
-                                gt_masks_packed,
-                                pred_masks_packed[pred_index],
-                            )
-                        ].sum(axis=1)
-                        unions = pred_mask_areas[pred_index] + gt_mask_areas - intersections
-                        mask_ious = np.divide(
-                            intersections,
-                            unions,
-                            out=np.zeros_like(intersections, dtype=np.float64),
-                            where=unions > 0,
-                        )
-                        mask_ious[matched_gt] = -1.0
-                        best_gt = int(mask_ious.argmax())
-                        is_true_positive = mask_ious[best_gt] >= 0.5
-                        ap_true_positives.append(bool(is_true_positive))
-                        if is_true_positive:
-                            matched_gt[best_gt] = True
-
-                    keep = all_pred_scores >= score_thresh
-                    pred_boxes = out["boxes"].detach().cpu()[keep]
                     gt_boxes = tgt["boxes"].detach().cpu()
-                    pred_masks = all_pred_masks[keep]
+                    n_gt += len(gt_masks)
 
-                    if len(pred_boxes) and len(gt_boxes):
-                        # best-matching gt for each kept prediction
-                        box_ious.extend(box_iou(pred_boxes, gt_boxes).max(dim=1).values.tolist())
+                    pf = pred_masks.flatten(1).numpy()
+                    gf = gt_masks.flatten(1).numpy()
+                    pp = np.packbits(pf, axis=1)
+                    gp = np.packbits(gf, axis=1)
+                    pa = pf.sum(axis=1)
+                    ga = gf.sum(axis=1)
+                    taken = np.zeros(len(gf), dtype=bool)
 
-                    a, b, c = object_f1_from_boxes(pred_boxes, gt_boxes, iou_thresh=0.5)
-                    tp += a
-                    fp += b
-                    fn += c
-                    
-                    pred = merge_masks(pred_masks, h, w)
+                    for k in range(len(scores)):
+                        hit = False
+                        if len(gf):
+                            inter = _MASK_AP_BYTE_POPCOUNT[
+                                np.bitwise_and(gp, pp[k])].sum(axis=1)
+                            union = pa[k] + ga - inter
+                            iou = np.divide(inter, union,
+                                            out=np.zeros(len(gf)), where=union > 0)
+                            iou[taken] = -1.0
+                            j = int(iou.argmax())
+                            if iou[j] >= 0.5:
+                                taken[j] = hit = True
+                        scores_all.append(float(scores[k]))
+                        hits_all.append(hit)
+
+                    keep = torch.from_numpy(scores >= score_thresh)
+                    if keep.any() and len(gt_boxes):
+                        box_ious.extend(
+                            box_iou(pred_boxes[keep], gt_boxes).max(dim=1).values.tolist())
+
+                    pred = merge_masks(pred_masks[keep], h, w)
                     gt = merge_masks(gt_masks, h, w)
-
                     ptp += (pred & gt).sum().item()
                     pfp += (pred & ~gt).sum().item()
                     pfn += (~pred & gt).sum().item()
     finally:
-        roi_heads.score_thresh = previous_score_thresh
+        roi_heads.score_thresh = old_thresh
+
+    scores_arr = np.asarray(scores_all)
+    hits_arr = np.asarray(hits_all, dtype=bool)
+    above = scores_arr >= score_thresh
+    tp = int(hits_arr[above].sum())
+    fp = int(above.sum()) - tp
+    fn = n_gt - tp
 
     eps = 1e-8
-
-    precision = tp / (tp + fp + eps)
-    recall = tp / (tp + fn + eps)
-    f1 = 2 * tp / (2 * tp + fp + fn + eps)
-
-    p_precision = ptp / (ptp + pfp + eps)
-    p_recall = ptp / (ptp + pfn + eps)
-    p_f1 = 2 * ptp / (2 * ptp + pfp + pfn + eps)
-    pixel_iou = ptp / (ptp + pfp + pfn + eps)
-
-    mean_box_iou = float(np.mean(box_ious)) if box_ious else 0.0
-    mask_ap50 = _mask_average_precision_101(ap_scores, ap_true_positives, ap_num_ground_truth)
-    roc_auc_val, (tpr, fpr) = roc_auc(ap_scores, ap_true_positives)
+    ap50, froc, pr = detection_curves(scores_arr, hits_arr, n_gt, n_images)
 
     return {
-        "object_precision": precision,
-        "object_recall": recall,
-        "object_f1": f1,
-        "pixel_precision": p_precision,
-        "pixel_recall": p_recall,
-        "pixel_f1": p_f1,
-        "pixel_iou": pixel_iou,
-        "mean_box_iou": mean_box_iou,
-        "mask_ap50": mask_ap50,
-        "roc_auc": roc_auc_val,
-        "tp": tp,
-        "fp": fp,
-        "fn": fn,
-        "tpr": tpr,
-        "fpr": fpr}
+        "object_precision": tp / (tp + fp + eps),
+        "object_recall": tp / (tp + fn + eps),
+        "object_f1": 2 * tp / (2 * tp + fp + fn + eps),
+        "pixel_precision": ptp / (ptp + pfp + eps),
+        "pixel_recall": ptp / (ptp + pfn + eps),
+        "pixel_f1": 2 * ptp / (2 * ptp + pfp + pfn + eps),
+        "pixel_iou": ptp / (ptp + pfp + pfn + eps),
+        "mean_box_iou": float(np.mean(box_ious)) if box_ious else 0.0,
+        "mask_ap50": ap50,
+        "tp": tp, "fp": fp, "fn": fn,
+        "froc_recall": froc,
+        "pr_precision": pr,
+    }
 
 def build_staged_optimizer(model, weight_decay=1e-4):
     """

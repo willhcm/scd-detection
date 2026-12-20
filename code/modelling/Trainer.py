@@ -22,7 +22,7 @@ sys.path.insert(0, str(CODE_DIR))
 from modelling.MaskRCNN import MaskRCNN
 from modelling.Veto import Vetoer
 from loaders.DatasetTools import DatasetWrapper, VetoDatasetWrapper
-from helpers.MaskRCNNFunctions import evaluate_maskrcnn_metrics, build_staged_optimizer, apply_training_stage, collate_fn, set_stage_progress, val_loss
+from helpers.MaskRCNNFunctions import FP_GRID, RECALL_GRID, evaluate_maskrcnn_metrics, build_staged_optimizer, apply_training_stage, collate_fn, set_stage_progress, val_loss
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -313,7 +313,7 @@ class Trainer():
         pixel_recalls = []
         pixel_f1s = []
         mask_ap50s = []
-        roc_aucs = []
+        froc = pr = None
         bbox_ious = []
         patience = epochs if finetune_encoder else 30
         bad_epochs = 0
@@ -495,7 +495,7 @@ class Trainer():
             pixel_f1s.append(metrics["pixel_f1"])
             bbox_ious.append(metrics["mean_box_iou"])
             mask_ap50s.append(metrics["mask_ap50"])
-            roc_aucs.append(metrics["roc_auc"])
+            froc, pr = metrics["froc_recall"], metrics["pr_precision"]
 
             print(
                 f"Epoch {epoch+1:03d} | "
@@ -546,11 +546,12 @@ class Trainer():
                    'pixel_precisions': pixel_precisions,
                    'pixel_f1s': pixel_f1s,
                    'bbox_ious': bbox_ious,
-                   'roc_aucs': roc_aucs,
                    'Mask AP50': mask_ap50s,
                    'best_epoch': best_epoch,
-                   'tpr': tpr,
-                   'fpr': fpr}
+                   'froc_recall': froc,
+                    'pr_precision': pr,
+                    'fp_grid': FP_GRID,
+                    'recall_grid': RECALL_GRID,}
 
         np.savez_compressed(out_path / f"training_metrics_fold_{folded_out_region}.npz", **results)
         np.savez_compressed(
