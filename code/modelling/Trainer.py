@@ -495,7 +495,7 @@ class Trainer():
             pixel_f1s.append(metrics["pixel_f1"])
             bbox_ious.append(metrics["mean_box_iou"])
             mask_ap50s.append(metrics["mask_ap50"])
-            froc, pr = metrics["froc_recall"], metrics["pr_precision"]
+            
 
             print(
                 f"Epoch {epoch+1:03d} | "
@@ -522,8 +522,8 @@ class Trainer():
                     for key, value in model.state_dict().items()
                 }
 
-                tpr, fpr = metrics['tpr'], metrics['fpr']
-
+                froc, pr = metrics["froc_recall"], metrics["pr_precision"]
+                
                 print(
                     f"Saved new best model at epoch {best_epoch} "
                     f"with Mask AP50={best_ap:.4f}"
