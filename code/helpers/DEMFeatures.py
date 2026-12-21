@@ -35,8 +35,7 @@ def _prepared_tile_resolution(archive):
 def estimate_normalization_stats(
     paths,
     n_pixels_per_tile=10000,
-    seed=42,
-):
+    seed=42):
     """
     Estimate training-set normalization statistics.
 
@@ -68,9 +67,7 @@ def estimate_normalization_stats(
         "LAPLACE": "LAPLACE",
     }
 
-    samples = {
-        name: [] for name in channels
-    }
+    samples = {name: [] for name in channels}
 
     max_res = 0.0
 
@@ -84,8 +81,7 @@ def estimate_normalization_stats(
 
             if not np.isfinite(resolution) or resolution <= 0:
                 raise ValueError(
-                    f"Invalid resolution in {path}: {resolution}"
-                )
+                    f"Invalid resolution in {path}: {resolution}")
 
             max_res = max(max_res, resolution)
 
