@@ -10,13 +10,7 @@ CODE_DIR = Path("../../../code").resolve()
 sys.path.insert(0, str(CODE_DIR))
 from modelling.ViT import DropPath
 from torchvision.ops import box_iou
-from scipy.stats import rankdata
 
-# AI assistance with:
-
-# collate_fn. (didnt know what this was)
-# maskRCNN evaluation metrics (IoU, F1 etc and definition of a 'matched object')
-# training functionality (specifically fine-tuning and incremental unfreezing in rcnn_train.)
 
 # Staged Mask R-CNN learning rates, increased 10x from the previous schedule.
 STAGE_LRS = {
@@ -109,36 +103,8 @@ def merge_masks(masks, h, w):
     return masks.any(dim=0)
 
 
-_MASK_AP_BYTE_POPCOUNT = np.unpackbits(
-    np.arange(256, dtype=np.uint8)[:, None], axis=1
-).sum(axis=1)
-
-
-def _mask_average_precision_101(scores, true_positives, num_ground_truth):
-    if num_ground_truth == 0 or not scores:
-        return 0.0
-
-    order = np.argsort(-np.asarray(scores), kind="stable")
-    true_positives = np.asarray(true_positives, dtype=np.float64)[order]
-    false_positives = 1.0 - true_positives
-    cumulative_true_positives = np.cumsum(true_positives)
-    cumulative_false_positives = np.cumsum(false_positives)
-    recalls = cumulative_true_positives / num_ground_truth
-    precisions = cumulative_true_positives / (
-        cumulative_true_positives + cumulative_false_positives
-    )
-    precision_envelope = np.maximum.accumulate(precisions[::-1])[::-1]
-
-    interpolated_precisions = [
-        precision_envelope[recalls >= recall].max()
-        if np.any(recalls >= recall)
-        else 0.0
-        for recall in np.linspace(0.0, 1.0, 101)
-    ]
-    return float(np.mean(interpolated_precisions))
-
-
-FP_GRID = np.linspace(0, 5, 51)        # false positives per image
+_MASK_AP_BYTE_POPCOUNT = np.unpackbits(np.arange(256, dtype=np.uint8)[:, None], axis=1).sum(axis=1)
+FP_GRID = np.linspace(0, 5, 51) # false positives per image
 RECALL_GRID = np.linspace(0, 1, 101)
 
 def detection_curves(scores, hits, n_gt, n_images):
@@ -259,8 +225,7 @@ def evaluate_maskrcnn_metrics(model, val_loader, device, mask_thresh=0.5, score_
         "mask_ap50": ap50,
         "tp": tp, "fp": fp, "fn": fn,
         "froc_recall": froc,
-        "pr_precision": pr,
-    }
+        "pr_precision": pr}
 
 def build_staged_optimizer(model, weight_decay=1e-4):
     """
