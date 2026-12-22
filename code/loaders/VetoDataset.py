@@ -69,8 +69,7 @@ class VetoDatasetMaker:
             out_shape=shape,
             transform=from_bounds(*bounds, self.tile_size, self.tile_size),
             fill=0,
-            dtype=np.uint8,
-        )
+            dtype=np.uint8)
 
     def _make_tile(self, obj):
         cx, cy = obj["cx"], obj["cy"]
@@ -79,8 +78,8 @@ class VetoDatasetMaker:
         context_width_m = float(np.clip(
             self.context_scale * diameter_m,
             self.min_width_m,
-            self.max_width_m,
-        ))
+            self.max_width_m))
+        
         context_bounds = square_bounds(cx, cy, context_width_m)
         candidate_bounds = square_bounds(cx, cy, 2 * float(diameter_m))
 

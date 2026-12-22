@@ -16,7 +16,7 @@ import numpy as np
 import rasterio
 from torch.utils.data import DataLoader
 from tqdm.auto import tqdm
-from helpers.DEMFeatures import estimate_normalization_stats
+from helpers.DEMFeatures import estimate_normalization_stats, handle_outliers
 from modelling.MaskRCNN import MaskRCNNDataset
 
 
@@ -166,7 +166,7 @@ class DEMPretrainDataset(MaskRCNNDataset):
             dummy = np.zeros(image.shape[1:], np.float32)
             image, _, res = self._spatial_augment(image, dummy, res)
 
-        image = self.handle_outliers(image, li, idxs)
+        image = handle_outliers(image, li, idxs)
         image = self._normalise(image, li, idxs)
 
         r = np.log1p(res) / np.log1p(self.norm_stats["max_res"])
