@@ -2,7 +2,16 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from modelling.MaskRCNN import create_convnextv2_tiny_encoder
+def create_convnextv2_encoder(in_channels=4, size='tiny'):
+    import timm
+
+    return timm.create_model(
+        f"convnextv2_{size}",
+        pretrained=False,
+        in_chans=in_channels,
+        features_only=True,
+        out_indices=(0, 1, 2, 3),
+    )
 
 
 class ConvNeXtV2DecoderBlock(nn.Module):
@@ -44,7 +53,8 @@ class ConvNeXtV2FCMAE(nn.Module):
         mask_ratio=0.6,
         decoder_embed_dim=512,
         decoder_depth=1,
-        norm_pix_loss=True):
+        norm_pix_loss=True,
+        size='tiny'):
         
         super().__init__()
         if patch_size != 32:
@@ -58,14 +68,14 @@ class ConvNeXtV2FCMAE(nn.Module):
         self.patch_size = patch_size
         self.mask_ratio = mask_ratio
         self.norm_pix_loss = norm_pix_loss
-        self.encoder = create_convnextv2_tiny_encoder(in_channels)
+        self.encoder = create_convnextv2_encoder(in_channels, size=size)
         encoder_channels = self.encoder.feature_info.channels()[-1]
 
         self.decoder_proj = nn.Conv2d(
             encoder_channels,
             decoder_embed_dim,
-            kernel_size=1,
-        )
+            kernel_size=1)
+        
         self.mask_token = nn.Parameter(torch.zeros(1, decoder_embed_dim, 1, 1))
         nn.init.normal_(self.mask_token, std=0.02)
         self.decoder = nn.Sequential(

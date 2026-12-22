@@ -3,7 +3,6 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint
 
-
 class DropPath(nn.Module):
     def __init__(self, probability=0.0):
         super().__init__()
@@ -99,9 +98,7 @@ class ViTEncoder(nn.Module):
         self.window_size = window_size
         self.global_blocks = {depth // 4 * i - 1 for i in range(1, 5)}
 
-        self.patch_embed = nn.Conv2d(
-            in_channels, embed_dim, kernel_size=patch_size, stride=patch_size
-        )
+        self.patch_embed = nn.Conv2d(in_channels, embed_dim, kernel_size=patch_size, stride=patch_size)
         self.pos_embed = nn.Parameter(torch.zeros(1, self.base_grid_size**2, embed_dim))
         self.blocks = nn.ModuleList(
             DropPathTransformerEncoderLayer(
@@ -117,12 +114,8 @@ class ViTEncoder(nn.Module):
             for i in range(depth)
         )
 
-        # self.norm is the final norm used in pretraining. tap_norms cover the
-        # three intermediate taps, so every returned map is normalised.
+        # self.norm is the final norm used in pretraining.
         self.norm = nn.LayerNorm(embed_dim, eps=1e-6)
-        self.tap_norms = nn.ModuleList(
-            nn.LayerNorm(embed_dim, eps=1e-6) for _ in range(3)
-        )
         nn.init.trunc_normal_(self.pos_embed, std=0.02)
 
     def patch_tokens(self, images):
@@ -161,37 +154,10 @@ class ViTEncoder(nn.Module):
         tokens, grid_size = self.patch_tokens(images)
         tokens = tokens + self.position_embeddings(grid_size, tokens.device, tokens.dtype)
 
-        maps = []
         for i, block in enumerate(self.blocks):
-            is_global = i in self.global_blocks
-            tokens = self.run_block(block, tokens, grid_size, 0 if is_global else self.window_size)
-            if is_global:
-                k = len(maps)
-                norm = self.tap_norms[k] if k < 3 else self.norm
-                maps.append(self.to_map(norm(tokens), grid_size))
-        return maps
+            window = 0 if i in self.global_blocks else self.window_size
+            tokens = self.run_block(block, tokens, grid_size, window)
 
+        map = self.to_map(self.norm(tokens), grid_size)
 
-class ViTBackboneBody(nn.Module):
-    """Rescales the four tapped maps to strides 4/8/16/32 for the FPN."""
-
-    def __init__(self, encoder=None):
-        super().__init__()
-        self.encoder = ViTEncoder() if encoder is None else encoder
-        c = self.encoder.embed_dim
-        self.out_channels = c
-        self.levels = nn.ModuleList([
-            nn.Sequential(
-                nn.ConvTranspose2d(c, c, 2, stride=2),
-                nn.GroupNorm(32, c),
-                nn.GELU(),
-                nn.ConvTranspose2d(c, c, 2, stride=2),
-            ),
-            nn.ConvTranspose2d(c, c, 2, stride=2),
-            nn.Identity(),
-            nn.MaxPool2d(2, stride=2),
-        ])
-
-    def forward(self, images):
-        maps = self.encoder(images)
-        return {str(i): level(m) for i, (level, m) in enumerate(zip(self.levels, maps))}
+        return map

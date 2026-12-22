@@ -15,7 +15,6 @@ the corresponding normalization statistics for the deployment veto stage.
 
 from pathlib import Path
 import sys
-from xml.parsers.expat import model
 CODE_DIR = Path("../../code").resolve()
 sys.path.insert(0, str(CODE_DIR))
 
@@ -32,43 +31,12 @@ import copy
 from tqdm import tqdm
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
-import re
-
-def vit_param_groups(model, depth, backbone_lr, head_lr, decay=0.9, weight_decay=1e-4):
-    encoder = model.model.backbone.body.encoder
-    encoder_ids = {id(p) for p in encoder.parameters()}
-    block_re = re.compile(r"blocks\.(\d+)\.")
-
-    groups = {}
-
-    def add(params_key, lr, wd, name, p):
-        g = groups.setdefault(params_key, {"params": [], "lr": lr, "weight_decay": wd})
-        g["params"].append(p)
-
-    for name, p in encoder.named_parameters():
-        if not p.requires_grad:
-            continue
-        m = block_re.search(name)
-        if m:
-            layer = int(m.group(1)) + 1
-        elif name.startswith(("patch_embed", "pos_embed", "cls_token")):
-            layer = 0
-        else:
-            layer = depth + 1
-        lr = backbone_lr * decay ** (depth + 1 - layer)
-        wd = 0.0 if (p.ndim == 1 or name.endswith(".bias")) else weight_decay
-        add((layer, wd), lr, wd, name, p)
-
-    rest = [p for p in model.parameters() if id(p) not in encoder_ids and p.requires_grad]
-    return list(groups.values()) + [{"params": rest, "lr": head_lr, "weight_decay": weight_decay}]
-
 def convnext_param_groups(
     model,
     backbone_lr,
     head_lr,
     decay=0.9,
-    weight_decay=0.1,
-):
+    weight_decay=0.1):
     if model.backbone_name != "convnextv2_tiny":
         raise ValueError("ConvNeXt parameter groups require backbone_name='convnextv2_tiny'")
 
@@ -138,12 +106,7 @@ class Trainer():
         pretrained_encoder=None,
         backbone_name="resnet50",
         pretrained=False,
-        vit_patch_size=16,
-        vit_embed_dim=192,
-        vit_depth=12,
-        vit_num_heads=3,
         image_size=800,
-        vit_drop_path_rate=0.1,
         upgrade_heads=False,
         encode_resolution=None):
 
@@ -165,11 +128,6 @@ class Trainer():
         self.pretrained_encoder = pretrained_encoder
         self.backbone_name = backbone_name
         self.pretrained = pretrained
-        self.vit_patch_size = vit_patch_size
-        self.vit_embed_dim = vit_embed_dim
-        self.vit_depth = vit_depth
-        self.vit_num_heads = vit_num_heads
-        self.vit_drop_path_rate = vit_drop_path_rate
         self.upgrade_heads = upgrade_heads
         self.image_size = image_size
         self.set_seed(42)
@@ -192,7 +150,6 @@ class Trainer():
         exclude_region=None,
         test_size=0.2,
         num_workers=4,
-        finetune_vit=False,
         backbone_lr=1e-4,
         head_lr=1e-3):
 
@@ -215,9 +172,6 @@ class Trainer():
             Number of tiles per optimization batch.
         num_workers : int, default=4
             Number of data-loading worker processes.
-        finetune_vit : bool, default=False
-            Backwards-compatible explicit ViT request. ViT and ConvNeXt
-            automatically use fine-tuning when ``pretrained_encoder`` is set.
         backbone_lr, head_lr : float
             Base learning rates shared by both pretrained-encoder fine-tuning
             paths; each backbone retains its own parameter-group construction.
@@ -249,22 +203,11 @@ class Trainer():
         model = MaskRCNN(
             backbone_name=self.backbone_name,
             pretrained=self.pretrained,
-            vit_patch_size=self.vit_patch_size,
-            vit_embed_dim=self.vit_embed_dim,
-            vit_depth=self.vit_depth,
-            vit_num_heads=self.vit_num_heads,
-            vit_drop_path_rate=self.vit_drop_path_rate,
             upgrade_heads=self.upgrade_heads,
             image_size=self.image_size)
         
-        if finetune_vit and self.backbone_name != "vit":
-            raise ValueError("ViT fine-tuning requires backbone_name='vit'")
-        if finetune_vit and not self.pretrained_encoder:
-            raise ValueError("ViT fine-tuning requires a pretrained encoder")
-        if finetune_vit and self.pretrained:
-            raise ValueError("ViT fine-tuning cannot use ResNet pretrained weights")
         finetune_encoder = (
-            self.backbone_name in {"vit", "convnextv2_tiny"}
+            self.backbone_name in {"convnextv2_tiny"}
             and self.pretrained_encoder is not None
         )
         if self.pretrained_encoder:
@@ -283,11 +226,7 @@ class Trainer():
                     encoder_state,
                     strict=True,
                 )
-            elif self.backbone_name == "vit":
-                model.model.backbone.body.encoder.load_state_dict(
-                    encoder_state,
-                    strict=True,
-                )
+
             else:
                 model.model.backbone.load_state_dict(
                     encoder_state,
@@ -324,26 +263,15 @@ class Trainer():
         object_sizes = []
         real_object_diameters = []
 
-        if finetune_encoder:
-            if self.backbone_name == "vit":
-                model.set_training_stage(stage="ViT")
-                parameter_groups = vit_param_groups(
-                    model,
-                    self.vit_depth,
-                    backbone_lr,
-                    head_lr,
-                    decay=0.8,
-                    weight_decay=0.1)
-
-            else:
-                model.set_training_stage(stage="ConvNeXt")
-                parameter_groups = convnext_param_groups(
-                    model,
-                    backbone_lr=backbone_lr,
-                    head_lr=head_lr,
-                    decay=0.8,
-                    weight_decay=0.1,
-                )
+        if self.backbone_name == "convnextv2_tiny" and self.pretrained_encoder is not None:
+            model.set_training_stage(stage="ConvNeXt")
+            parameter_groups = convnext_param_groups(
+                model,
+                backbone_lr=backbone_lr,
+                head_lr=head_lr,
+                decay=0.8,
+                weight_decay=0.1,
+            )
 
             optimizer = torch.optim.AdamW(parameter_groups)
             
@@ -523,7 +451,7 @@ class Trainer():
                 }
 
                 froc, pr = metrics["froc_recall"], metrics["pr_precision"]
-                
+
                 print(
                     f"Saved new best model at epoch {best_epoch} "
                     f"with Mask AP50={best_ap:.4f}"
@@ -677,8 +605,9 @@ class VetoTrainer():
             raise ValueError("epochs must be at least 1.")
         print(f"Training on {len(train_loader.dataset)} samples, validating on {len(val_loader.dataset)} samples.")
 
-        model = Vetoer()
+        model = Vetoer(n_regions=len(self.dset.normalization_stats["regions"]))
         criterion = nn.BCEWithLogitsLoss()
+        region_criterion = nn.CrossEntropyLoss()
 
         model.to(self.device)
         optimizer = torch.optim.Adam(model.parameters(), lr=1e-5, weight_decay=1e-4)
@@ -701,15 +630,18 @@ class VetoTrainer():
             model.train()
             train_loss = 0.0
 
-            for contexts, candidates, scalars, labels in train_loader:
-                contexts = contexts.to(self.device)
-                candidates = candidates.to(self.device)
+            for context, candidate, mask, scalars, labels, region in train_loader:
+                context = context.to(self.device)
+                candidate = candidate.to(self.device)
+                mask = mask.to(self.device)
                 scalars = scalars.to(self.device)
                 labels = labels.to(self.device)
+                region = region.to(self.device)
+
 
                 optimizer.zero_grad()
-                outputs = model(contexts, candidates, scalars)
-                loss = criterion(outputs.squeeze(), labels.float())
+                logits, region_logits = model(candidate, mask, context, scalars)
+                loss = criterion(logits.squeeze(1), labels) + region_criterion(region_logits, region)
                 loss.backward()
                 optimizer.step()
                 train_loss += loss.item()
@@ -724,19 +656,19 @@ class VetoTrainer():
             embeddings = []
 
             with torch.no_grad():
-                for contexts, candidates, scalars, labels in val_loader:
-                    contexts = contexts.to(self.device)
-                    candidates = candidates.to(self.device)
+                for context, candidate, mask, scalars, labels, region in val_loader:
+                    context = context.to(self.device)
+                    candidate = candidate.to(self.device)
+                    mask = mask.to(self.device)
                     scalars = scalars.to(self.device)
                     labels = labels.to(self.device)
+                    region = region.to(self.device)
 
-                    outputs, embeds = model(contexts, candidates, scalars, return_embeddings=True)
-
-                    embeddings.append(embeds.cpu())
-                    loss = criterion(outputs.squeeze(), labels.float())
+                    logits, _ = model(candidate, mask, context, scalars)
+                    loss = criterion(logits.squeeze(1), labels)
                     val_loss += loss.item()
 
-                    preds = torch.sigmoid(outputs).squeeze() > veto_threshold
+                    preds = torch.sigmoid(logits).squeeze() > veto_threshold
                     all_labels.extend(labels.cpu().view(-1).numpy())
                     all_preds.extend(preds.cpu().view(-1).numpy())
 

@@ -35,8 +35,7 @@ def _prepared_tile_resolution(archive):
 def estimate_normalization_stats(
     paths,
     n_pixels_per_tile=10000,
-    seed=42,
-):
+    seed=42):
     """
     Estimate training-set normalization statistics.
 
@@ -152,3 +151,32 @@ def estimate_normalization_stats(
     stats["max_res"] = float(max_res)
 
     return stats
+
+def handle_outliers(image, li, band_indices):
+    """
+    Handle outliers in the DEM, Slope, RR, and Laplace bands
+    by clipping to the 0.5th and 99.5th percentiles.
+
+    Non-finite values are replaced with the median of the
+    respective band.
+    """
+    for band in ['DEM', 'DEM_SLOPE', 'RR', 'LAPLACE']:
+        band_index = band_indices.index(li[band])
+        band_data = image[band_index]
+
+        valid = np.isfinite(band_data)
+
+        if not valid.any():
+            raise ValueError(f"{band} contains no finite pixels")
+
+        valid_data = band_data[valid]
+
+        fill_value = np.median(valid_data)
+        lo, hi = np.percentile(valid_data, [1, 99])
+
+        band_data = np.where(valid, band_data, fill_value)
+        band_data = np.clip(band_data, lo, hi)
+
+        image[band_index] = band_data
+
+    return image

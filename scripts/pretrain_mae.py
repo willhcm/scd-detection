@@ -48,6 +48,7 @@ def main():
     parser.add_argument("--scale_min", type=float, default=1.0)
     parser.add_argument("--scale_max", type=float, default=6.0)
     parser.add_argument("--max_nodata", type=float, default=0.05)
+    parser.add_argument("--in_channels", type=int, default=4)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--no_augment", action="store_true")
     parser.add_argument(
@@ -77,7 +78,9 @@ def main():
         decoder_embed_dim=args.decoder_embed_dim,
         decoder_depth=args.decoder_depth,
         norm_pix_loss=not args.no_norm_pix_loss,
-    )
+        in_channels=args.in_channels)
+
+    
     run_pretraining(
         model,
         args,

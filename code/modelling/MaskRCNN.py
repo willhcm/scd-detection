@@ -19,9 +19,8 @@ import numpy as np
 from scipy.ndimage import label, find_objects
 import cv2
 from tqdm.auto import tqdm
-from modelling.helpers import calculate_hillshade
-from modelling.ViT import ViTBackboneBody, ViTEncoder
 
+from helpers.DEMFeatures import handle_outliers
 from functools import partial
 from torchvision.models.detection.rpn import RPNHead
 from torchvision.models.detection.faster_rcnn import FastRCNNConvFCHead
@@ -132,42 +131,6 @@ class ConvNeXtV2FPN(nn.Module):
         )
         return self.fpn(features)
 
-
-class ViTFPN(nn.Module):
-    def __init__(
-        self,
-        in_channels=4,
-        out_channels=256,
-        patch_size=16,
-        embed_dim=192,
-        depth=12,
-        num_heads=3,
-        drop_path_rate=0.2,
-        image_size=800):
-
-        super().__init__()
-        self.body = ViTBackboneBody(
-            ViTEncoder(
-                in_channels=in_channels,
-                patch_size=patch_size,
-                embed_dim=embed_dim,
-                depth=depth,
-                num_heads=num_heads,
-                drop_path_rate=drop_path_rate,
-                image_size=image_size,
-            )
-        )
-        self.fpn = FeaturePyramidNetwork(
-            [self.body.encoder.embed_dim] * 4,
-            out_channels,
-            extra_blocks=LastLevelMaxPool(),
-        )
-        self.out_channels = out_channels
-
-    def forward(self, x):
-        return self.fpn(self.body(x))
-
-
 class MaskRCNN(nn.Module):
     """
     Wrapper around torchvision's Mask R-CNN model.
@@ -179,31 +142,19 @@ class MaskRCNN(nn.Module):
         num_classes=2,
         pretrained=False,
         backbone_name="resnet50",
-        vit_patch_size=16,
-        vit_embed_dim=192,
-        vit_depth=12,
-        vit_num_heads=3,
-        vit_drop_path_rate=0.2,
         upgrade_heads=False,
         image_size=800, 
         encode_resolution=True):
 
         super().__init__()
 
-        if backbone_name not in {"resnet50", "convnextv2_tiny", "vit"}:
+        if backbone_name not in {"resnet50", "convnextv2_tiny"}:
             raise ValueError(f"Unsupported Mask R-CNN backbone: {backbone_name}")
         if pretrained and backbone_name != "resnet50":
             raise ValueError(
                 "TorchVision detection weights are only supported with the ResNet-50 backbone.")
         if image_size < 1:
             raise ValueError("image_size must be positive")
-        if backbone_name == "vit":
-            if vit_patch_size < 1:
-                raise ValueError("vit_patch_size must be positive")
-            if image_size % vit_patch_size:
-                raise ValueError(
-                    "image_size must be divisible by vit_patch_size for ViT"
-                )
 
         # changed proposal thresholds 
         weights = "DEFAULT" if pretrained else None
@@ -225,22 +176,6 @@ class MaskRCNN(nn.Module):
                 ConvNeXtV2FPN(in_channels=self.in_channels))
             if upgrade_heads:
                 self._upgrade_heads()
-            
-        elif backbone_name == "vit":
-            self.model.backbone = FiLMBackbone(
-                ViTFPN(
-                    in_channels=self.in_channels,
-                    patch_size=vit_patch_size,
-                    embed_dim=vit_embed_dim,
-                    depth=vit_depth,
-                    num_heads=vit_num_heads,
-                    drop_path_rate=vit_drop_path_rate,
-                    image_size=image_size), 
-                    encode_resolution=encode_resolution)
-            
-            if upgrade_heads:
-                self._upgrade_heads()
-
         else:
             self._replace_input_conv(self.in_channels)
             self.model.backbone = FiLMBackbone(self.model.backbone)
@@ -281,17 +216,6 @@ class MaskRCNN(nn.Module):
                 "layer3": (body.stages_2,),
                 "layer4": (body.stages_3,),
             }
-        if self.backbone_name == "vit":
-            encoder = body.encoder
-            blocks = list(encoder.blocks)
-            quarter = max(1, len(blocks) // 4)
-            return {
-                "conv1": (encoder.patch_embed,),
-                "layer1": tuple(blocks[:quarter]),
-                "layer2": tuple(blocks[quarter:2 * quarter]),
-                "layer3": tuple(blocks[2 * quarter:3 * quarter]),
-                "layer4": (*blocks[3 * quarter:], encoder.norm),
-            }
         return {
             "conv1": (body.conv1,),
             "layer1": (body.layer1,),
@@ -308,14 +232,13 @@ class MaskRCNN(nn.Module):
         Stage 3: Unfreeze layer4 of the ResNet backbone.
         Stage 4: Unfreeze layer3 of the ResNet backbone.
         Stage 5: Unfreeze all layers of the backbone.
-        For ViT, all layers are trainable from the start.
         """
 
-        if stage == 'ViT' or stage == 'ConvNeXt':
-            for p in self.model.parameters():
-                p.requires_grad = True
-            return
-
+        if self.backbone_name == "convnextv2_tiny":
+            for parameter in self.model.backbone.body.parameters():
+                parameter.requires_grad = True
+                return 
+            
         if not self.pretrained:
             pass
 
@@ -325,9 +248,7 @@ class MaskRCNN(nn.Module):
 
         for parameter in self.model.backbone.film.parameters():
             parameter.requires_grad = True
-        if self.backbone_name == "vit":
-            for parameter in self.model.backbone.body.levels.parameters():
-                parameter.requires_grad = True
+
 
         # Heads always train.
         for parameter in self.model.rpn.parameters():
@@ -516,35 +437,6 @@ class MaskRCNNDataset(Dataset):
 
         return (np.ascontiguousarray(image), np.ascontiguousarray(mask), res)
 
-    def handle_outliers(self, image, li, band_indices):
-        """
-        Handle outliers in the DEM, Slope, RR, and Laplace bands
-        by clipping to the 0.5th and 99.5th percentiles.
-
-        Non-finite values are replaced with the median of the
-        respective band.
-        """
-        for band in ['DEM', 'DEM_SLOPE', 'RR', 'LAPLACE']:
-            band_index = band_indices.index(li[band])
-            band_data = image[band_index]
-
-            valid = np.isfinite(band_data)
-
-            if not valid.any():
-                raise ValueError(f"{band} contains no finite pixels")
-
-            valid_data = band_data[valid]
-
-            fill_value = np.median(valid_data)
-            lo, hi = np.percentile(valid_data, [1, 99])
-
-            band_data = np.where(valid, band_data, fill_value)
-            band_data = np.clip(band_data, lo, hi)
-
-            image[band_index] = band_data
-
-        return image
-
     @staticmethod
     def _augment_resolution(res_value):
 
@@ -626,7 +518,7 @@ class MaskRCNNDataset(Dataset):
 
         res_value = np.log1p(res)  / np.log1p(self.norm_stats['max_res'])  # log scale and normalize to [0, 1]
 
-        image = self.handle_outliers(image, li, band_indices)
+        image = handle_outliers(image, li, band_indices)
         image = self._normalise(image, li, band_indices)
         if self.augment:
             res_value = self._augment_resolution(res_value)

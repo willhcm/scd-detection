@@ -17,7 +17,7 @@ class ViTMAE(nn.Module):
         depth=12,
         num_heads=3,
         drop_path_rate=0.1,
-        mask_ratio=0.6,
+        mask_ratio=0.75,
         decoder_embed_dim=256,
         decoder_depth=4,
         norm_pix_loss=True):
@@ -29,6 +29,7 @@ class ViTMAE(nn.Module):
             raise ValueError("mask_ratio must be greater than 0 and less than 1.")
         if decoder_depth < 1:
             raise ValueError("decoder_depth must be at least one.")
+        
         self.in_channels = in_channels
         self.patch_size = patch_size
         self.mask_ratio = mask_ratio
@@ -48,15 +49,7 @@ class ViTMAE(nn.Module):
             torch.zeros(
                 1,
                 self.encoder.base_grid_size**2,
-                decoder_embed_dim,
-            )
-        )
-
-        self.resolution_encoder = nn.Sequential(
-            nn.Linear(1, embed_dim),
-            nn.GELU(),
-            nn.Linear(embed_dim, embed_dim)
-        )
+                decoder_embed_dim))
         
         self.decoder = nn.ModuleList(
             nn.TransformerEncoderLayer(
@@ -104,22 +97,6 @@ class ViTMAE(nn.Module):
     def forward(self, images, resolution, return_details=False):
         patches, grid_size = self.encoder.patch_tokens(images)
         batch_size, num_patches, _ = patches.shape
-
-        # Encode spatial resolution.
-        resolution = torch.as_tensor(
-            resolution,
-            device=images.device,
-            dtype=images.dtype
-        ).reshape(batch_size, 1)
-        if not torch.isfinite(resolution).all():
-            raise ValueError("Resolution conditioning must contain only finite values.")
-        if (resolution < 0).any() or (resolution > 1).any():
-            raise ValueError("Resolution conditioning must be normalized to [0, 1].")
-
-        resolution_embedding = self.resolution_encoder(resolution)
-
-        # Add resolution conditioning to every patch.
-        patches = patches + resolution_embedding.unsqueeze(1)
 
         visible_count = min(
             num_patches - 1,
@@ -180,16 +157,12 @@ class ViTMAE(nn.Module):
             kernel_size=self.patch_size,
             stride=self.patch_size,
         ).transpose(1, 2)
-        target = target_raw
-        if self.norm_pix_loss:
-            target_mean = target_raw.mean(dim=-1, keepdim=True)
-            target_std = torch.sqrt(
-                target_raw.var(dim=-1, keepdim=True, unbiased=False) + 1e-6
-            )
-            target = (target_raw - target_mean) / target_std
-        elif return_details:
-            target_mean = torch.zeros_like(target_raw[..., :1])
-            target_std = torch.ones_like(target_raw[..., :1])
+
+        B, N, _ = target_raw.shape
+        t = target_raw.view(B, N, self.in_channels, -1)
+        mean = t.mean(-1, keepdim=True)
+        std = (t.var(-1, keepdim=True, unbiased=False) + 1e-6).sqrt()
+        target = ((t - mean) / std).flatten(2)
 
         per_patch_loss = (prediction - target).square().mean(dim=-1)
         patch_mask = mask.flatten(1)
@@ -202,8 +175,6 @@ class ViTMAE(nn.Module):
                 "prediction": prediction,
                 "target": target,
                 "target_raw": target_raw,
-                "target_mean": target_mean,
-                "target_std": target_std,
                 "encoder_features": encoded,
                 "visible_indices": visible_indices,
             }

@@ -1,15 +1,23 @@
 from scipy.ndimage import distance_transform_edt
 import numpy as np
 import pyproj
-
-
+from skimage.measure import perimeter
+import sys
+from pathlib import Path
+CODE_DIR = Path("../../../code").resolve()
+sys.path.insert(0, str(CODE_DIR))
 VETO_SCALAR_NAMES = (
     "candidate_mean_slope",
     "annulus_mean_slope",
-    "log_context_width_m",
-    'depth_width_ratio')
+    "log_diameter",
+    "circularity",
+    'depth_half_width_ratio')
 
-VETO_BAND_INDEX = {'DEM': 0, 'SLOPE': 1, 'MASK': 2} # index map of band names in veto dataset ([DEM Context, Slope Context, Mask from MaskR-CNN])
+from helpers.DEMFeatures import derive_dem_bands
+
+VETO_BAND_INDEX = {'DEM': 0, 'SLOPE': 1, 'RR': 2, 'LAPLACE': 3, 'MASK': 4}
+PAD = 60
+
 
 # ChatGPT assistance with _make_annulus and dem context functions
 def _make_annulus(candidate_mask):
@@ -68,7 +76,7 @@ def build_veto_data(
 
     # generate wider DEM context branch
     if not valid.any():
-        return None, None, None
+        return None
 
     # Fill NODATA values in DEM with the median of valid values to avoid NaNs in calculations (handles very small regions where no data exists at edge of DEM scene)
     fill_value = float(np.nanmedian(context[valid]))
@@ -78,7 +86,7 @@ def build_veto_data(
     # fill for candidate
     candidate_data_valid = np.isfinite(candidate)
     if not candidate_data_valid.any():
-        return None, None, None
+        return None 
     candidate_fill = float(np.median(candidate[candidate_data_valid]))
     candidate = np.where(candidate_data_valid, candidate, candidate_fill).astype(np.float32)
 
@@ -108,73 +116,36 @@ def build_veto_data(
     pixel_size_m = float(context_width_m) / float(width)
 
     grad_y, grad_x = np.gradient(context, pixel_size_m, pixel_size_m)
-
     slope = np.hypot(grad_x, grad_y).astype(np.float32)
 
     candidate_slope = slope[context_candidate_valid]
     annulus_slope = slope[annulus_valid]
 
     depth = np.median(candidate_values) - annulus_mean
-    depth_width_ratio = depth / candidate_diameter_m 
+    depth_half_width_ratio = depth / (candidate_diameter_m / 2.0)
+
+    area = np.count_nonzero(candidate_mask)
+    p = perimeter(candidate_mask > 0)
+    circularity = 4 * np.pi * area / p**2 if p else 0
+
+    context_image = derive_dem_bands(context)
+    candidate_image = derive_dem_bands(candidate)
 
     # same order as VETO_SCALAR_NAMES, used to reference indices throughout repo.
     scalar_features = np.asarray([
             float(np.mean(candidate_slope)), # avg slope in SCD
             float(np.mean(annulus_slope)), # avg slope in surrounding ring
-            float(np.log1p(context_width_m)),
-            float(depth_width_ratio)], # context of tile width
-              dtype=np.float32)
+            float(np.log1p(candidate_diameter_m)), # log of candidate diameter
+            float(circularity),
+            float(depth_half_width_ratio)], dtype=np.float32)
 
-    # return dem, slope (stacked) and scalsrs
-    dem_context = np.stack([context, slope, context_mask.astype(np.float32)], axis=0).astype(np.float32)
-    dem_candidate = np.stack([candidate, candidate_mask.astype(np.float32)], axis=0).astype(np.float32)
+    out = {
+        "context_image": context_image,
+        "candidate_image": candidate_image,
+        "scalar_features": scalar_features,
+        "candidate_mask": candidate_mask.astype(np.float32)}
 
-    return dem_context, dem_candidate, scalar_features
-
-def normalise_veto_data(data, norm_stats):
-
-    dem = data['dem']
-    slope = data['slope']
-    scalars = data['scalar_features']
-    candidate_dem = data.get('candidate_dem')
-
-    dem, slope = _handle_outliers((dem, slope))
-
-    dem_rel = dem - np.median(dem)
-    dem_rel = (dem_rel / norm_stats['DEM']['iqr'])
-    slope = (slope - norm_stats['SLOPE']['median']) / norm_stats['SLOPE']['iqr']
-
-    candidate_dem_rel = None
-    if candidate_dem is not None:
-        candidate_dem = _handle_outliers((candidate_dem,))[0]
-        candidate_dem_rel = candidate_dem - np.median(candidate_dem)
-        candidate_dem_rel /= norm_stats['Candidate_DEM']['iqr']
-
-    for i, name in enumerate(VETO_SCALAR_NAMES):
-        scalars[i] = (scalars[i] - norm_stats[name]['median']) / norm_stats[name]['iqr']
-
-    if candidate_dem_rel is None:
-        return dem_rel, slope, scalars
-    return dem_rel, slope, scalars, candidate_dem_rel
-
-def _handle_outliers(bands):
-
-    out = []
-    for band in bands:
-        valid = np.isfinite(band)
-
-        if not valid.any():
-            raise ValueError(f"Band contains no finite pixels")
-
-        fill_value = np.median(band[valid])
-        band = np.where(valid, band, fill_value)
-        lower_bound = np.percentile(band, 0.5)
-        upper_bound = np.percentile(band, 99.5)
-
-        band=  np.clip(band, lower_bound, upper_bound)
-        out.append(band)
-
-    return tuple(out)
+    return out
 
 def x_y_to_long_lat(x, y, current_crs, target_crs="EPSG:4326"):
     """

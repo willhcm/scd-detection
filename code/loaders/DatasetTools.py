@@ -581,6 +581,7 @@ class VetoDatasetWrapper():
         # instantiate samples dictionary with name of channel type and empty list, which will be populated by randomly samples values as a flat array.
         samples = {name: [] for name in channels}
         samples['Candidate_DEM'] = []
+        regions = set()
 
         for p in self.train_paths:
             with np.load(p, allow_pickle=True) as sample:
@@ -589,7 +590,10 @@ class VetoDatasetWrapper():
                 scalar_data = sample['scalar_features']
                 scalars = {name: scalar_data[i] for i, name in enumerate(scalar_names)}
                 candidate_dem = sample['candidate'][0]
-                
+
+                region = sample['region']
+                regions.add(region)
+
                 # validity check 
                 img = np.stack(list(img_data.values()), axis=0) # to check validity it must be an np array of [channels, height, width]
                 valid = np.isfinite(img).all(axis=0).ravel()
@@ -643,5 +647,6 @@ class VetoDatasetWrapper():
                 "n_samples": int(len(values))}
 
         self.normalization_stats = stats
+        self.normalization_stats['regions'] = list(regions)
 
         return stats

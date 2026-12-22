@@ -1,3 +1,5 @@
+
+from modelling.MaskRCNN import _BANDS_TO_LOAD
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -5,96 +7,88 @@ import numpy as np
 from torch.utils.data import Dataset
 from pathlib import Path
 import sys
-import cv2 # computer vision, used for resizing images and masks.
-from torchvision.models import mobilenet_v3_small, MobileNet_V3_Small_Weights
 import random
 
 CODE_DIR = Path("../../code").resolve()
 sys.path.insert(0, str(CODE_DIR))
+from helpers.DEMFeatures import handle_outliers
+from helpers.VetoHelpers import VETO_SCALAR_NAMES, VETO_BAND_INDEX
+from modelling.ViT import ViTEncoder
 
-from helpers.VetoHelpers import VETO_SCALAR_NAMES, VETO_BAND_INDEX, normalise_veto_data
+class GradReverse(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, x, lam):
+        ctx.lam = lam
+        return x.view_as(x)
+
+    @staticmethod
+    def backward(ctx, grad):
+        return -ctx.lam * grad, None
+    
+class ScalarFiLM(nn.Module):
+    def __init__(self, dim, n_scalars=4, hidden=256):
+        super().__init__()
+        self.norm = nn.GroupNorm(32, dim, affine=False)
+        self.embed = nn.Sequential(
+            nn.Linear(n_scalars, 128),
+            nn.SiLU(),
+            nn.Linear(128, hidden),
+            nn.SiLU())
+        
+        self.to_film = nn.Linear(hidden, 3 * dim)
+        nn.init.zeros_(self.to_film.weight)
+        nn.init.zeros_(self.to_film.bias)
+
+        self.body = nn.Sequential(
+            nn.Conv2d(dim, dim, 3, padding=1, groups=dim),
+            nn.GELU(),
+            nn.Conv2d(dim, dim, 1))
+
+    def forward(self, x, s):
+        film = self.to_film(self.embed(s))[:, :, None, None]
+        gamma, beta, alpha = film.chunk(3, dim=1)
+        h = self.norm(x) * (1 + gamma) + beta
+        return x + alpha * self.body(h)
 
 class Vetoer(nn.Module):
-    """
-    A neural network model to screen out false positives from Mask R-CNN predictions.
-    """
-    # 3 encoder branches and shared classifier
-    def __init__(self, scalar_dim=len(VETO_SCALAR_NAMES), dropout=0.4):
+    """Screens out false positives from Mask R-CNN predictions."""
+
+    def __init__(self, n_regions, n_scalars=len(VETO_SCALAR_NAMES), dropout=0.4,
+                 pretrained_encoder=None):
         super().__init__()
+        self.encoder = ViTEncoder(in_channels=4)
+        dim = self.encoder.embed_dim
 
-        # Relative DEM + slope + candidate mask. 3 channels, no replace conv needed
-        self.context_encoder = mobilenet_v3_small(weights=MobileNet_V3_Small_Weights.IMAGENET1K_V1)
-        self.candidate_encoder = mobilenet_v3_small(weights=MobileNet_V3_Small_Weights.IMAGENET1K_V1)
+        if pretrained_encoder is not None:
+            state = torch.load(pretrained_encoder, map_location="cpu")
+            state = {k: v for k, v in state.items() if not k.startswith("tap_norms.")}
+            self.encoder.load_state_dict(state)
 
-        candidate_conv = self.candidate_encoder.features[0][0]
+        self.film = ScalarFiLM(dim, n_scalars)
+        self.squeezer = nn.Sequential(nn.Linear(2 * dim, dim), nn.GELU(), nn.Dropout(dropout))
+        self.classifier = nn.Linear(dim, 1)
+        self.region_head = nn.Sequential(
+            nn.Linear(dim, 128),
+            nn.GELU(),
+            nn.Linear(128, n_regions),)
 
-        self.candidate_encoder.features[0][0] = nn.Conv2d(
-            2,
-            candidate_conv.out_channels,
-            kernel_size=candidate_conv.kernel_size,
-            stride=candidate_conv.stride,
-            padding=candidate_conv.padding,
-            bias=candidate_conv.bias is not None,
-        )
-        with torch.no_grad():
-            self.candidate_encoder.features[0][0].weight.copy_(
-                candidate_conv.weight[:, :2]
-            )
-            if candidate_conv.bias is not None:
-                self.candidate_encoder.features[0][0].bias.copy_(candidate_conv.bias)
+    @staticmethod
+    def mask_weighted_pool(features, mask):
+        if mask.ndim == 3:
+            mask = mask.unsqueeze(1)
+        mask = F.interpolate(mask.float(), size=features.shape[-2:], mode="area")
+        return (features * mask).sum((2, 3)) / mask.sum((2, 3)).clamp_min(1e-6)
 
-        dem_feature_dim = self.context_encoder.classifier[0].in_features
-        self.context_encoder.classifier = nn.Identity()  # Remove the original classifier
-        self.candidate_encoder.classifier = nn.Identity()  # Remove the original classifier
-        
-        # squeezed so the signal does not dominate the scalars. 
+    def forward(self, local, local_mask, broad, scalar_features, lam=0.05):
+        local_map = self.film(self.encoder(local), scalar_features)
+        broad_map = self.film(self.encoder(broad), scalar_features)
 
-        self.fuser = nn.Sequential(nn.Linear(32 + scalar_dim, 16), nn.ReLU(inplace=True), nn.Dropout(dropout))
+        pooled = torch.cat([self.mask_weighted_pool(local_map, local_mask), broad_map.mean((2, 3))], dim=1)
+        z = self.squeezer(pooled)
 
-        self.squeezer = nn.Sequential(
-            nn.Linear(2 * dem_feature_dim, 128),
-            nn.ReLU(inplace=True),
-            nn.Dropout(dropout),
-            nn.Linear(128, 32),
-            nn.ReLU(inplace=True),
-            nn.Dropout(dropout))
-
-        # shared after fusing
-        self.classifier = nn.Sequential(
-            nn.Linear(16, 1))
-
-    def freeze_encoders(self):
-        """ Freeze the encoder weights to prevent them from being updated during training. Conv1 remains trainable to allow for fine-tuning on the specific input channels. """
-        for param in self.context_encoder.parameters():
-            param.requires_grad = False
-        for param in self.candidate_encoder.parameters():
-            param.requires_grad = False
-
-        parameters = list(self.context_encoder.features[0][0].parameters()) + list(self.candidate_encoder.features[0][0].parameters())
-        for param in parameters:
-            param.requires_grad = True
-
-        return
-
-    def forward(self, context, candidate, scalar_features, return_embeddings=False):
-
-        # get feature encodings
-        context_features = self.context_encoder(context)
-        candidate_features = self.candidate_encoder(candidate)
-
-        image_features = torch.cat([context_features, candidate_features], dim=1)
-        # squeeze the image features
-        image_features_small = self.squeezer(image_features)
-
-        # concat encodings
-        fused = self.fuser(torch.cat([image_features_small, scalar_features], dim=1))
-
-        # classify and return
-        if return_embeddings:
-            return self.classifier(fused).squeeze(1), torch.cat([image_features_small, scalar_features], dim=1)
-        
-        return self.classifier(fused).squeeze(1)     
-
+        logits = self.classifier(z)
+        region = self.region_head(GradReverse.apply(z, lam))
+        return logits, region
 
 # AI assistance in handling shapes and channels for VetoDataset
 class VetoDataset(Dataset):
@@ -106,18 +100,18 @@ class VetoDataset(Dataset):
         self,
         paths,
         norm_stats,
-        augment=False,
-        dem_size=400):
+        augment=False):
 
         self.paths = list(paths)
-        self.dem_size = dem_size
         self.norm_stats = norm_stats
         self.augment = augment
+
+        self.build_region_map()
 
     def __len__(self):
         return len(self.paths)
     
-    def _augment(self, context, candidate, scalars, sigma=0.5):
+    def _augment(self, context, candidate, scalars, candidate_mask, sigma=0.5):
         """
         Apply identical spatial transformations to DEM, Slope and Mask Channels. Add small guassian noise to scalars.
         """
@@ -125,6 +119,7 @@ class VetoDataset(Dataset):
         context = context.copy()
         candidate = candidate.copy()
         scalars = scalars.copy()
+        candidate_mask = candidate_mask.copy()
 
         flip_x = random.random() > 0.5
         flip_y = random.random() > 0.5
@@ -141,13 +136,81 @@ class VetoDataset(Dataset):
 
         context = transform(context)
         candidate = transform(candidate)
+        candidate_mask = transform(candidate_mask)
 
         # scale sigma to the range of the scalars, to avoid overwhelming the signal with noise.
         for i, scalar in enumerate(scalars):
             if np.isfinite(scalar):
                 scalars[i] += np.random.normal(0, sigma * abs(scalar) * 0.1)
 
-        return (np.ascontiguousarray(context), np.ascontiguousarray(candidate), scalars)
+        return (context, candidate, scalars, candidate_mask)
+
+    def prepare_scalars(self, scalars):
+        stats = self.norm_stats['scalars']
+        prepared = []
+        for name, value in zip(VETO_SCALAR_NAMES, scalars):
+            value = scalars[name]
+            if np.isfinite(value):
+                median = stats[name]['median']
+                iqr = stats[name]['iqr']
+                if iqr > 0:
+                    value = (value - median) / iqr
+                else:
+                    value = 0.0
+            else:
+                value = 0.0
+            prepared.append(value)
+        return prepared
+
+    def _normalise(self, image, li, band_indices):
+
+        # DEM
+        dem = image[band_indices.index(li["DEM"])]
+
+        valid = np.isfinite(dem)
+        if not valid.any():
+            raise ValueError("DEM contains no finite pixels")
+
+        dem_median = np.median(dem[valid])
+        dem_rel = np.where(valid, dem, dem_median) - dem_median
+
+        # slope log scaled, then Robust scaling
+        slope = image[band_indices.index(li["DEM_SLOPE"])]
+        rr = image[band_indices.index(li["RR"])]
+        laplace = image[band_indices.index(li["LAPLACE"])]
+
+        slope = np.power(np.maximum(slope, 0), 0.25)
+
+        # Robust scaling all (more efficient):
+        for band in ['DEM', 'SLOPE', 'RR', 'LAPLACE']:
+            median = self.norm_stats[band]['median']
+            iqr = self.norm_stats[band]['iqr']
+
+            if band == 'DEM':
+                dem_rel = dem_rel / iqr 
+            elif band == 'SLOPE':
+                slope = (slope - median) / iqr         
+            elif band == 'RR':
+                rr = (rr - median) / iqr
+            elif band == 'LAPLACE':
+                laplace = (laplace - median) / iqr
+
+        out = np.stack([dem_rel, slope, rr, laplace], axis=0)
+        return np.clip(out, -20, 20).astype(np.float32)
+
+    def build_region_map(self):
+        self.region_map = {}
+        regions = self.norm_stats['regions']
+        for i, region in enumerate(regions):
+            self.region_map[region] = i
+
+    def _region_to_int_label(self, region):
+        """
+        Convert a region map to an integer label based on the provided region name.
+        """
+        if region not in self.region_map:
+            raise ValueError(f"Region '{region}' not found in region map.")
+        return self.region_map[region]
 
     def __getitem__(self, idx):
 
@@ -155,41 +218,32 @@ class VetoDataset(Dataset):
 
         # open path and fetch data for this sample
         with np.load(path) as data:
-
             context = data["context"].astype(np.float32, copy=True)
             candidate = data["candidate"].astype(np.float32, copy=True)
             scalar_features = data["scalar_features"].astype(np.float32, copy=True)
-            label = float(data["label"])    
+            candidate_mask = data["candidate_mask"].astype(np.float32, copy=True)
+            label = float(data["label"])  
+            region = data['region']
 
-        # unpack image parts (DEM, SLOPE, Mask from Mask R-CNN proposal model)
-        mask = context[VETO_BAND_INDEX['MASK']] > 0.5 # threshold mask in place
-        slope = context[VETO_BAND_INDEX['SLOPE']]
-        dem = context[VETO_BAND_INDEX['DEM']]
-        candidate_dem = candidate[0]
-        candidate_mask = candidate[1] > 0.5 # threshold mask in place
+        band_indices = [VETO_BAND_INDEX[b] for b in _BANDS_TO_LOAD]
+        region = str(data["region"])
+        context, candidate = (
+            self._normalise(handle_outliers(x, VETO_BAND_INDEX, band_indices), VETO_BAND_INDEX, band_indices) for x in (context, candidate))
+
 
         # reshape (why?)
-        scalar_features = np.asarray(scalar_features, dtype=np.float32).reshape(-1)
+        s = self.prepare_scalars(scalar_features)
+        s = np.asarray(s, dtype=np.float32).reshape(-1)
 
-        to_normalize = {
-            'dem': dem,
-            'slope': slope,
-            'scalar_features': scalar_features,
-            'candidate_dem': candidate_dem}
-        
-        # handle outliers, before normalising
-        dem, slope, scalar_features, candidate_dem = normalise_veto_data(to_normalize, norm_stats=self.norm_stats)
-        context = np.stack([dem, slope, mask.astype(np.float32)], axis=0).astype(np.float32)
-        candidate = np.stack([candidate_dem, candidate_mask.astype(np.float32)], axis=0).astype(np.float32)
-        
-        # augment sample to increase training diversity and mitigate overfitting to small dataset.
         if self.augment:
-            context, candidate, scalar_features = self._augment(context, candidate, scalar_features)
+            context, candidate, candidate_mask, s = self._augment(context, candidate, s, candidate_mask)
 
         # to tensors for numpy
         context = torch.from_numpy(np.ascontiguousarray(context, dtype=np.float32))
         candidate = torch.from_numpy(np.ascontiguousarray(candidate, dtype=np.float32))
-        scalar_features = torch.from_numpy(np.ascontiguousarray(scalar_features, dtype=np.float32))
+        s = torch.from_numpy(np.ascontiguousarray(s, dtype=np.float32))
         label = torch.tensor(label, dtype=torch.float32) # 1 is accept, 0 is reject
+        candidate_mask = torch.from_numpy(np.ascontiguousarray(candidate_mask, dtype=np.float32))
+        region = torch.tensor(np.ascontiguousarray(self._region_to_int_label(region), dtype=np.float32))
 
-        return (context, candidate, scalar_features, label)
+        return (context, candidate, candidate_mask, s, label)

@@ -28,7 +28,7 @@ def collate_images(batch):
 
 
 LAYERS = ["DEM", "DEM_SLOPE", "RR", "LAPLACE"]
-PAD = 48 # 4 * sigma (12) for gaussian smoothing of RR
+PAD = 60 # 4 * sigma (15) for gaussian smoothing of RR
 
 
 def _prepared_tile_resolution(archive):
@@ -105,13 +105,11 @@ class DEMPretrainDataset(MaskRCNNDataset):
         paths,
         norm_stats=None,
         crop=512,
-        length=20000,
         scale_range=(0.5, 2),
         max_nodata=0.05,
         augment=True):
 
         self.crop = crop
-        self.length = length
         self.scale_range = scale_range
         self.max_nodata = max_nodata
         self.coordinate_stride = crop
@@ -174,8 +172,7 @@ class DEMPretrainDataset(MaskRCNNDataset):
         r = np.log1p(res) / np.log1p(self.norm_stats["max_res"])
         if self.augment:
             r = self._augment_resolution(r)
-        return torch.from_numpy(image), {"resolution": torch.tensor([r], dtype=torch.float32)}
-
+        return torch.from_numpy(image), {"resolution": torch.tensor([r], dtype=torch.float32)}    
 
 def build_pretraining_loaders(args):
     train_paths = prepared_tile_paths(args.root, split="train")
