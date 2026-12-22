@@ -28,14 +28,18 @@ class VetoDatasetMaker:
         self,
         dem_path,
         region,
-        retain_path,
         reject_path,
+        retain_path=None,
         context_scale=8.0,
         min_width_m=800.0,
         max_width_m=40000.0,
         tile_size=800):
 
-        self.retains = ShapeLabels(retain_path)
+        if retain_path is not None:
+            self.retains = ShapeLabels(retain_path)
+        else:
+            self.retains = None
+
         self.rejects = ShapeLabels(reject_path)
 
         self.dem_source = WindowedDataSource.from_tiff_utm(dem_path, type="DEM")
@@ -116,10 +120,11 @@ class VetoDatasetMaker:
         }
 
     def _build_from_shps(self):
-        groups = (
-            (self.retains, 1, "RETAIN"),
-            (self.rejects, 0, "REJECT"),
-        )
+
+        if self.retains is None:
+            groups = ((self.rejects, 0, "REJECT"),)
+        else:
+            groups = ((self.retains, 1, "RETAIN"), (self.rejects, 0, "REJECT"),)
         tiles = []
 
         for shapes, label, name in groups:

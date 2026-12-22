@@ -26,8 +26,15 @@ def main():
 
     for region in regions:
         print(f"Generating veto dataset for region {region}...")
+
+        accept_path = root / region / "accept_predictions.shp"
+        if accept_path.exists():
+            use_accept = True
+        else:
+            use_accept = False
+
         maker = VetoDatasetMaker(reject_path = root / region / "reject_predictions.shp", 
-                                 accept_path = root / region / "accept_predictions.shp",
+                                 accept_path = root / region / "accept_predictions.shp" if use_accept else None,
                                  dem_path = root / region / "dem_tiles",
                                  region = region)
 
