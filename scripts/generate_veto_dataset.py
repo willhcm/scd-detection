@@ -34,7 +34,7 @@ def main():
             use_accept = False
 
         maker = VetoDatasetMaker(reject_path = root / region / "reject_predictions.shp", 
-                                 accept_path = root / region / "accept_predictions.shp" if use_accept else None,
+                                 accept_path = root / region / "retain_predictions.shp" if use_accept else None,
                                  dem_path = root / region / "dem_tiles",
                                  region = region)
 
