@@ -322,7 +322,6 @@ class DatasetWrapper:
         self.max_res = max(self.train_resolution_distribution)
 
     # object level stats
-
     def object_table(self):
         """One row per positive object (connected blob) in the train and val tiles.
 
@@ -471,6 +470,9 @@ class DatasetWrapper:
         yres = (maxy - miny) / h
         return [(minx + (c + 0.5) * xres, maxy - (r + 0.5) * yres) for r, c in centres]
 
+    def create_hdf5_dataset(self, output_path):
+        raise NotImplementedError("HDF5 dataset creation is not implemented yet.")
+
     def create_shapefile(self, output_path):
         """Export depression centres from every positive tile for inspection in a GIS."""
         frames = []
@@ -563,6 +565,9 @@ class VetoDatasetWrapper():
         """Read a candidate sample's geographic region metadata."""
         with np.load(path, allow_pickle=True) as tile:
             return tile["region"].item()
+
+    def create_hdf5_dataset(self, output_path):
+        raise NotImplementedError("HDF5 dataset creation is not implemented yet.")
 
     def _estimate_normalisation_stats(self, n_samples_per_tile=5000, seed=42):
         """Estimate robust statistics for veto image and scalar inputs.

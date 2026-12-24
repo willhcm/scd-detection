@@ -144,7 +144,7 @@ class VetoDatasetMaker:
 
         for tile in self.tiles:
 
-            name = f"{self.region}_{tile['id']:05d}.npz"
+            name = f"{self.region}_{tile['candidate_bounds']}.npz"
 
             np.savez_compressed(
                 output_directory / name,
@@ -167,5 +167,4 @@ class VetoDatasetMaker:
         retained = sum(tile["label"] for tile in self.tiles)
         print(
             f"Exported {len(self.tiles)} candidates "
-            f"({retained} retain, {len(self.tiles) - retained} reject)."
-        )
+            f"({retained} retain, {len(self.tiles) - retained} reject).")

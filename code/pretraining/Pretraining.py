@@ -325,8 +325,8 @@ def run_pretraining(
     encoder_name,
     resolution_conditioned=False,
     progress=False,
-    require_best_state=False,
-):
+    require_best_state=False):
+    
     output = REPO_ROOT / args.output
     output.parent.mkdir(parents=True, exist_ok=True)
     train_loader, val_loader, norm_stats = build_pretraining_loaders(args)
