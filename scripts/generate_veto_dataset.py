@@ -4,6 +4,10 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "code"))
 import argparse
 from loaders.VetoDataset import VetoDatasetMaker
+import deployment.system as system
+
+system.init()
+
 REGION_MAP = {
     "TARCS": "Texas", 
     "MOORA": "WA_Australia",
