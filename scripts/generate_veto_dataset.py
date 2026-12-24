@@ -31,11 +31,12 @@ def validate_args(args):
         regions = [d.name for d in root.iterdir() if d.is_dir()]
 
     for region in regions:
-        region_path = root / REGION_MAP.get(region, region)
+        region_path = root / region
         if not region_path.exists():
             raise ValueError(f"Region directory {region_path} does not exist.")
 
     return root, output, regions
+
 def main():
     args = parse()
     root, output, regions = validate_args(args)
@@ -49,10 +50,10 @@ def main():
         else:
             use_accept = False
 
-        dem_path = (root / region).glob("*.tif")
+        dem_path = list((root / region).glob("*.tif"))[0]
         maker = VetoDatasetMaker(reject_path = root / region / "reject_predictions.shp", 
                                  retain_path = root / region / "retain_predictions.shp" if use_accept else None,
-                                 dem_path = root / region / dem_path,
+                                 dem_path = dem_path,
                                  region = REGION_MAP.get(region, region))
 
         maker.export(output)
