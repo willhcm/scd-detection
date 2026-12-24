@@ -20,16 +20,25 @@ def parse():
     return parser.parse_args()
 
 def validate_args(args):
-    raise NotImplementedError("Argument validation not implemented yet.")
-
-def main():
-    args = parse()
     root = Path(args.root)
     output = Path(args.output)
     regions = args.regions
 
-    if regions.lower() == "all":
+    if not root.exists():
+        raise ValueError(f"Root directory {root} does not exist.")
+
+    if isinstance(regions, list) and regions[0].lower() == "all":
         regions = [d.name for d in root.iterdir() if d.is_dir()]
+
+    for region in regions:
+        region_path = root / REGION_MAP.get(region, region)
+        if not region_path.exists():
+            raise ValueError(f"Region directory {region_path} does not exist.")
+
+    return root, output, regions
+def main():
+    args = parse()
+    root, output, regions = validate_args(args)
 
     for region in regions:
         print(f"Generating veto dataset for region {region}...")

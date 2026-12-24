@@ -13,13 +13,13 @@ CODE_DIR = Path("../../../code").resolve()
 sys.path.insert(0, str(CODE_DIR))
 import deployment.config as config
 from deployment.Deployer import Deployer
-import numpy as np
-import rasterio as rio
+import numpy as np # pyright: ignore[reportMissingImports]
+import rasterio as rio # pyright: ignore[reportMissingImports]
 import subprocess
 from dataclasses import replace
 import shutil
 import deployment.system as system
-import torch
+import torch # pyright: ignore[reportMissingImports]
 
 
 class _InferenceUsageMonitor:

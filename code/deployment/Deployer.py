@@ -10,30 +10,26 @@ from pathlib import Path
 import sys
 CODE_DIR = Path("../../code").resolve()
 sys.path.insert(0, str(CODE_DIR))
-import numpy as np
+import numpy as np 
 import logging
-
-from rasterio.warp import reproject
+from rasterio.warp import reproject 
 import os
 import numpy as np
-import torch
+import torch 
 import deployment.config as config
 from loaders.Cogs import OVERLAP_SIGMA_MULTIPLIER, WindowedDataSource
-from rasterio.enums import Resampling
-from scipy.ndimage import sobel, gaussian_filter, laplace
+from rasterio.enums import Resampling 
+from scipy.ndimage import sobel, gaussian_filter, laplace 
 from deployment.ModelWrapper import ModelWrapper
-from modelling.helpers import calculate_hillshade
-from tqdm.auto import tqdm
+from tqdm.auto import tqdm 
 from deployment.PostProcesser import PostProcessor
 import geopandas as gpd
-from rasterio.features import shapes, sieve
+from rasterio.features import shapes
 from shapely.geometry import shape
 from helpers.VetoHelpers import VETO_SCALAR_NAMES
 from modelling.Veto import Vetoer
 from scipy.ndimage import binary_dilation, label
-from affine import Affine
-import rasterio
-from scipy import ndimage
+from affine import Affine 
 import shutil
 import uuid
 import pandas as pd

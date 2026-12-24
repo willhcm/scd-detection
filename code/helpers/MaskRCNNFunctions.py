@@ -1,15 +1,15 @@
-import numpy as np
-import torch
+import numpy as np # pyright: ignore[reportMissingImports]
+import torch # pyright: ignore[reportMissingImports]
 from collections import defaultdict
 import math
 import sys
-import torch.nn as nn
+import torch.nn as nn # pyright: ignore[reportMissingImports]
 from pathlib import Path
-from torch.nn.modules.batchnorm import _BatchNorm
+from torch.nn.modules.batchnorm import _BatchNorm # pyright: ignore[reportMissingImports]
 CODE_DIR = Path("../../../code").resolve()
 sys.path.insert(0, str(CODE_DIR))
 from modelling.ViT import DropPath
-from torchvision.ops import box_iou
+from torchvision.ops import box_iou # pyright: ignore[reportMissingImports]
 
 
 # Staged Mask R-CNN learning rates, increased 10x from the previous schedule.

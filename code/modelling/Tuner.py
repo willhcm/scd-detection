@@ -1,6 +1,6 @@
 import itertools
 import numpy as np
-import optuna
+import optuna # pyright: ignore[reportMissingImports]
 from pathlib import Path
 import sys
 from collections.abc import Mapping
