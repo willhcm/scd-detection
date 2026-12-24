@@ -144,7 +144,9 @@ class VetoDatasetMaker:
 
         for tile in self.tiles:
 
-            name = f"{self.region}_{tile['candidate_bounds']}.npz"
+
+            min_x, min_y, max_x, max_y = tile["candidate_bounds"]
+            name = f"{self.region}_{min_x}_{min_y}_{max_x}_{max_y}.npz"
 
             np.savez_compressed(
                 output_directory / name,
