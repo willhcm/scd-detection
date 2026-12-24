@@ -35,7 +35,21 @@ class ScalarFiLM(nn.Module):
             nn.Linear(128, hidden),
             nn.SiLU())
         
-        self.to_film = nn.Linear(hidden, 3 * dim)
+        # mask encoder
+        self.mask_encoder = nn.Sequential(
+            nn.Conv2d(1, 16, kernel_size=3, stride=2, padding=1),
+            nn.BatchNorm2d(16),
+            nn.ReLU(),
+            nn.Conv2d(16, 32, kernel_size=3, stride=2, padding=1),
+            nn.BatchNorm2d(32),
+            nn.ReLU(),
+            nn.Conv2d(32, 64, kernel_size=3, stride=2, padding=1),
+            nn.BatchNorm2d(64),
+            nn.ReLU(),
+            nn.AdaptiveAvgPool2d(4),
+            nn.Flatten())
+        
+        self.to_film = nn.Linear(hidden + (64 * 16), 3 * dim)
         nn.init.zeros_(self.to_film.weight)
         nn.init.zeros_(self.to_film.bias)
 
@@ -44,9 +58,11 @@ class ScalarFiLM(nn.Module):
             nn.GELU(),
             nn.Conv2d(dim, dim, 1))
 
-    def forward(self, x, s):
-        film = self.to_film(self.embed(s))[:, :, None, None]
-        gamma, beta, alpha = film.chunk(3, dim=1)
+    def forward(self, x, s, m):
+        if m.ndim == 3:
+            m = m.unsqueeze(1)
+        cond = torch.cat([self.embed(s), self.mask_encoder(m.float())], dim=1)
+        gamma, beta, alpha = self.to_film(cond)[:, :, None, None].chunk(3, dim=1)
         h = self.norm(x) * (1 + gamma) + beta
         return x + alpha * self.body(h)
 
@@ -61,16 +77,14 @@ class Vetoer(nn.Module):
 
         if pretrained_encoder is not None:
             state = torch.load(pretrained_encoder, map_location="cpu")
-            state = {k: v for k, v in state.items() if not k.startswith("tap_norms.")}
             self.encoder.load_state_dict(state)
 
         self.film = ScalarFiLM(dim, n_scalars)
-        self.squeezer = nn.Sequential(nn.Linear(2 * dim, dim), nn.GELU(), nn.Dropout(dropout))
-        self.classifier = nn.Linear(dim, 1)
+        self.classifier = nn.Linear(2 * dim, 1)
         self.region_head = nn.Sequential(
-            nn.Linear(dim, 128),
+            nn.Linear(2 * dim, 128),
             nn.GELU(),
-            nn.Linear(128, n_regions),)
+            nn.Linear(128, n_regions))
 
     @staticmethod
     def mask_weighted_pool(features, mask):
@@ -80,11 +94,10 @@ class Vetoer(nn.Module):
         return (features * mask).sum((2, 3)) / mask.sum((2, 3)).clamp_min(1e-6)
 
     def forward(self, local, local_mask, broad, scalar_features, lam=0.05):
-        local_map = self.film(self.encoder(local), scalar_features)
-        broad_map = self.film(self.encoder(broad), scalar_features)
+        local_map = self.film(self.encoder(local), scalar_features, local_mask)
+        broad_map = self.encoder(broad)
 
-        pooled = torch.cat([self.mask_weighted_pool(local_map, local_mask), broad_map.mean((2, 3))], dim=1)
-        z = self.squeezer(pooled)
+        z = torch.cat([self.mask_weighted_pool(local_map, local_mask), broad_map.mean((2, 3))], dim=1)
 
         logits = self.classifier(z)
         region = self.region_head(GradReverse.apply(z, lam))

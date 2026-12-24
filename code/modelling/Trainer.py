@@ -444,7 +444,7 @@ class Trainer():
 
             if metrics['mask_ap50'] > best_ap:
                 best_ap = metrics['mask_ap50']
-                best_epoch = epoch + 1
+                best_epoch = epoch # remove +1 so that it is zero-indexed for saving metrics
                 best_state = {
                     key: value.detach().cpu().clone()
                     for key, value in model.state_dict().items()
@@ -479,7 +479,8 @@ class Trainer():
                    'froc_recall': froc,
                     'pr_precision': pr,
                     'fp_grid': FP_GRID,
-                    'recall_grid': RECALL_GRID,}
+                    'recall_grid': RECALL_GRID,
+                    'best_ap': best_ap,}
 
         np.savez_compressed(out_path / f"training_metrics_fold_{folded_out_region}.npz", **results)
         np.savez_compressed(

@@ -4,6 +4,10 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "code"))
 import argparse
 from loaders.VetoDataset import VetoDatasetMaker
+REGION_MAP = {
+    "TARCS": "Texas", 
+    "MOORA": "WA_Australia",
+    'LAKE_EYRE': "NSW_Australia",}
 
 def parse():
     parser = argparse.ArgumentParser(
@@ -24,19 +28,23 @@ def main():
     output = Path(args.output)
     regions = args.regions
 
+    if regions.lower() == "all":
+        regions = [d.name for d in root.iterdir() if d.is_dir()]
+
     for region in regions:
         print(f"Generating veto dataset for region {region}...")
 
-        accept_path = root / region / "accept_predictions.shp"
+        accept_path = root / region / "retain_predictions.shp"
         if accept_path.exists():
             use_accept = True
         else:
             use_accept = False
 
+        dem_path = (root / region).glob("*.tif")
         maker = VetoDatasetMaker(reject_path = root / region / "reject_predictions.shp", 
                                  retain_path = root / region / "retain_predictions.shp" if use_accept else None,
-                                 dem_path = root / region / "dem_tiles",
-                                 region = region)
+                                 dem_path = root / region / dem_path,
+                                 region = REGION_MAP.get(region, region))
 
         maker.export(output)
 
