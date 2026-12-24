@@ -567,12 +567,13 @@ class VetoTrainer():
     expected by ``deployment.Deployer``.
     """
 
-    def __init__(self, root, device):
+    def __init__(self, root, device, encoder):
         """Create a veto trainer connected to candidate-level training data."""
 
         self.root = root
         self.dset = VetoDatasetWrapper(root)
         self.device = device
+        self.encoder = encoder
         self.set_seed(42)
 
     @staticmethod
@@ -606,7 +607,7 @@ class VetoTrainer():
             raise ValueError("epochs must be at least 1.")
         print(f"Training on {len(train_loader.dataset)} samples, validating on {len(val_loader.dataset)} samples.")
 
-        model = Vetoer(n_regions=len(self.dset.normalization_stats["regions"]))
+        model = Vetoer(n_regions=len(self.dset.normalization_stats["regions"]), pretrained_encoder=self.encoder)
         criterion = nn.BCEWithLogitsLoss()
         region_criterion = nn.CrossEntropyLoss()
 
@@ -642,10 +643,11 @@ class VetoTrainer():
 
                 optimizer.zero_grad()
                 logits, region_logits = model(candidate, mask, context, scalars)
-                loss = criterion(logits.squeeze(1), labels) + region_criterion(region_logits, region)
+                cls_loss = criterion(logits.squeeze(1), labels)
+                loss = cls_loss + region_criterion(region_logits, region)
                 loss.backward()
                 optimizer.step()
-                train_loss += loss.item()
+                train_loss += cls_loss.item()
 
             train_loss /= len(train_loader)
             train_losses.append(train_loss)
@@ -654,7 +656,6 @@ class VetoTrainer():
             val_loss = 0.0
             all_labels = []
             all_preds = []
-            embeddings = []
 
             with torch.no_grad():
                 for context, candidate, mask, scalars, labels, region in val_loader:
@@ -726,13 +727,6 @@ class VetoTrainer():
         self.save_model(best_state, out_path, folded_out_region)
         print(f"Saving model with best loss: {best_loss:.4f} at epoch {epoch+1 - bad_epochs}")
         np.savez_compressed(out_path / f"veto_training_metrics_fold_{folded_out_region}.npz", **results)
-        validation_embeddings = torch.cat(embeddings, dim=0).numpy()
-        validation_labels = np.asarray(all_labels)
-        np.savez_compressed(
-            out_path / f"veto_embeddings.npz",
-            embeddings=validation_embeddings,
-            labels=validation_labels,
-        )
         return results
 
     def save_model(self, state, out_path, folded_out_region):

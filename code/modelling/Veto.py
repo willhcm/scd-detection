@@ -69,8 +69,7 @@ class ScalarFiLM(nn.Module):
 class Vetoer(nn.Module):
     """Screens out false positives from Mask R-CNN predictions."""
 
-    def __init__(self, n_regions, n_scalars=len(VETO_SCALAR_NAMES), dropout=0.4,
-                 pretrained_encoder=None):
+    def __init__(self, n_regions, n_scalars=len(VETO_SCALAR_NAMES), dropout=0.4, pretrained_encoder=None):
         super().__init__()
         self.encoder = ViTEncoder(in_channels=4)
         dim = self.encoder.embed_dim
@@ -140,12 +139,10 @@ class VetoDataset(Dataset):
 
         def transform(image):
             if flip_x:
-                image = image[:, :, ::-1]
+                image = image[..., ::-1]
             if flip_y:
-                image = image[:, ::-1, :]
-            if k:
-                image = np.rot90(image, k, axes=(1, 2))
-            return image
+                image = image[..., ::-1, :]
+            return np.rot90(image, k, axes=(-2, -1))
 
         context = transform(context)
         candidate = transform(candidate)
@@ -159,13 +156,11 @@ class VetoDataset(Dataset):
         return (context, candidate, scalars, candidate_mask)
 
     def prepare_scalars(self, scalars):
-        stats = self.norm_stats['scalars']
         prepared = []
         for name, value in zip(VETO_SCALAR_NAMES, scalars):
-            value = scalars[name]
             if np.isfinite(value):
-                median = stats[name]['median']
-                iqr = stats[name]['iqr']
+                median = self.norm_stats[name]['median']
+                iqr = self.norm_stats[name]['iqr']
                 if iqr > 0:
                     value = (value - median) / iqr
                 else:
@@ -188,7 +183,7 @@ class VetoDataset(Dataset):
         dem_rel = np.where(valid, dem, dem_median) - dem_median
 
         # slope log scaled, then Robust scaling
-        slope = image[band_indices.index(li["DEM_SLOPE"])]
+        slope = image[band_indices.index(li["SLOPE"])]
         rr = image[band_indices.index(li["RR"])]
         laplace = image[band_indices.index(li["LAPLACE"])]
 
@@ -218,12 +213,7 @@ class VetoDataset(Dataset):
             self.region_map[region] = i
 
     def _region_to_int_label(self, region):
-        """
-        Convert a region map to an integer label based on the provided region name.
-        """
-        if region not in self.region_map:
-            raise ValueError(f"Region '{region}' not found in region map.")
-        return self.region_map[region]
+        return self.region_map.get(region, -1)
 
     def __getitem__(self, idx):
 
@@ -236,20 +226,18 @@ class VetoDataset(Dataset):
             scalar_features = data["scalar_features"].astype(np.float32, copy=True)
             candidate_mask = data["candidate_mask"].astype(np.float32, copy=True)
             label = float(data["label"])  
-            region = data['region']
+            region = str(data["region"])
 
         band_indices = [VETO_BAND_INDEX[b] for b in _BANDS_TO_LOAD]
-        region = str(data["region"])
+        
         context, candidate = (
             self._normalise(handle_outliers(x, VETO_BAND_INDEX, band_indices), VETO_BAND_INDEX, band_indices) for x in (context, candidate))
 
-
-        # reshape (why?)
         s = self.prepare_scalars(scalar_features)
         s = np.asarray(s, dtype=np.float32).reshape(-1)
 
         if self.augment:
-            context, candidate, candidate_mask, s = self._augment(context, candidate, s, candidate_mask)
+            context, candidate, s, candidate_mask = self._augment(context, candidate, s, candidate_mask)
 
         # to tensors for numpy
         context = torch.from_numpy(np.ascontiguousarray(context, dtype=np.float32))
@@ -257,6 +245,6 @@ class VetoDataset(Dataset):
         s = torch.from_numpy(np.ascontiguousarray(s, dtype=np.float32))
         label = torch.tensor(label, dtype=torch.float32) # 1 is accept, 0 is reject
         candidate_mask = torch.from_numpy(np.ascontiguousarray(candidate_mask, dtype=np.float32))
-        region = torch.tensor(np.ascontiguousarray(self._region_to_int_label(region), dtype=np.float32))
+        region = torch.tensor(self._region_to_int_label(region), dtype=torch.long)
 
-        return (context, candidate, candidate_mask, s, label)
+        return (context, candidate, candidate_mask, s, label, region)

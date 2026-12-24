@@ -569,6 +569,9 @@ class VetoDatasetWrapper():
     def create_hdf5_dataset(self, output_path):
         raise NotImplementedError("HDF5 dataset creation is not implemented yet.")
 
+
+        
+
     def _estimate_normalisation_stats(self, n_samples_per_tile=5000, seed=42):
         """Estimate robust statistics for veto image and scalar inputs.
 
@@ -577,7 +580,7 @@ class VetoDatasetWrapper():
         into ``Vetoer.pt`` by ``VetoTrainer``.
         """
 
-        channels = ['DEM', 'SLOPE']
+        channels = ['DEM', 'SLOPE', 'RR', 'LAPLACE']
         scalar_names = list(VETO_SCALAR_NAMES)
         channels.extend(scalar_names)
 
@@ -585,42 +588,45 @@ class VetoDatasetWrapper():
 
         # instantiate samples dictionary with name of channel type and empty list, which will be populated by randomly samples values as a flat array.
         samples = {name: [] for name in channels}
-        samples['Candidate_DEM'] = []
         regions = set()
+
+        def get_dem_data(s, branch):
+            return {'DEM': s[branch][VETO_BAND_INDEX['DEM']], 'SLOPE': s[branch][VETO_BAND_INDEX['SLOPE']], 'RR': s[branch][VETO_BAND_INDEX['RR']], 'LAPLACE': s[branch][VETO_BAND_INDEX['LAPLACE']]}
+
+        def get_dem_stats(s, branch):
+            img_data = get_dem_data(s, branch)
+            scalar_data = s['scalar_features']
+            scalars = {name: scalar_data[i] for i, name in enumerate(scalar_names)}
+
+            region = str(s['region'])
+            regions.add(region)
+
+            # validity check 
+            img = np.stack(list(img_data.values()), axis=0) # to check validity it must be an np array of [channels, height, width]
+            valid = np.isfinite(img).all(axis=0).ravel()
+            idx = np.flatnonzero(valid)
+
+            chosen = rng.choice(idx, size=min(n_samples_per_tile, len(idx)), replace=False)
+        
+            for name, data in img_data.items():
+                vals = data.ravel()[chosen]
+                # collect data on relative DEM.
+                if name == 'DEM':
+                    tile_median = np.median(img_data['DEM'].ravel()[valid])
+                    vals = vals - tile_median
+                if name == 'SLOPE':
+                    vals = np.power(np.maximum(vals, 0), 0.25) # sqrt of slope values
+
+                samples[name].append(vals)
+            for name, value in scalars.items():
+                if np.isfinite(value):
+                    samples[name].append(value)
 
         for p in self.train_paths:
             with np.load(p, allow_pickle=True) as sample:
 
-                img_data = {'DEM': sample['context'][VETO_BAND_INDEX['DEM']], 'SLOPE': sample['context'][VETO_BAND_INDEX['SLOPE']]}
-                scalar_data = sample['scalar_features']
-                scalars = {name: scalar_data[i] for i, name in enumerate(scalar_names)}
-                candidate_dem = sample['candidate'][0]
-
-                region = sample['region']
-                regions.add(region)
-
-                # validity check 
-                img = np.stack(list(img_data.values()), axis=0) # to check validity it must be an np array of [channels, height, width]
-                valid = np.isfinite(img).all(axis=0).ravel()
-                idx = np.flatnonzero(valid)
-                if len(idx) == 0:
-                    continue
-
-                chosen = rng.choice(idx, size=min(n_samples_per_tile, len(idx)), replace=False)
-            
-                for name, data in img_data.items():
-                    vals = data.ravel()[chosen]
-                    # collect data on relative DEM.
-                    if name == 'DEM':
-                        tile_median = np.median(img_data['DEM'].ravel()[valid])
-                        vals = vals - tile_median
-
-                    samples[name].append(vals)
-                for name, value in scalars.items():
-                    if np.isfinite(value):
-                        samples[name].append(value)
-
-                samples['Candidate_DEM'].append(candidate_dem.ravel()[chosen] - np.median(candidate_dem.ravel()[valid]))
+                get_dem_stats(sample, 'context')
+                get_dem_stats(sample, 'candidate')
 
         # calculate stats from sampled values.
         stats = {}
@@ -635,7 +641,7 @@ class VetoDatasetWrapper():
                 values = np.array(channel_samples) # these are already flat
             else:
                 values = np.concatenate(channel_samples)
-                lower_bound, upper_bound = np.percentile(values, [0.5, 99.5])
+                lower_bound, upper_bound = np.percentile(values, [1, 99])
                 values = np.clip(values, lower_bound, upper_bound)
 
             median = np.median(values)
@@ -652,6 +658,6 @@ class VetoDatasetWrapper():
                 "n_samples": int(len(values))}
 
         self.normalization_stats = stats
-        self.normalization_stats['regions'] = list(regions)
+        self.normalization_stats['regions'] = sorted(regions)
 
         return stats
