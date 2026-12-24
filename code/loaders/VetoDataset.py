@@ -142,8 +142,16 @@ class VetoDatasetMaker:
 
         self.tiles = self._build_from_shps()
 
-        for i, tile in enumerate(self.tiles):
-            name = f"{self.region}_{tile['label_name']}_candidate_{i:05d}.npz"
+
+        for tile in self.tiles:
+
+            i = 0
+            while True:
+                name = f"{self.region}_{i:05d}.npz"
+                path = output_directory / name
+                if not path.exists():
+                    break
+                i += 1
 
             np.savez_compressed(
                 output_directory / name,
