@@ -140,27 +140,26 @@ class MaskRCNN(nn.Module):
     def __init__(
         self,
         num_classes=2,
-        pretrained=False,
+        staged=False,
         backbone_name="resnet50",
         upgrade_heads=False,
-        image_size=800, 
-        encode_resolution=True):
+        image_size=800):
 
         super().__init__()
 
         if backbone_name not in {"resnet50", "convnextv2_tiny"}:
             raise ValueError(f"Unsupported Mask R-CNN backbone: {backbone_name}")
-        if pretrained and backbone_name != "resnet50":
+        if staged and backbone_name != "resnet50":
             raise ValueError(
                 "TorchVision detection weights are only supported with the ResNet-50 backbone.")
         if image_size < 1:
             raise ValueError("image_size must be positive")
 
         # changed proposal thresholds 
-        weights = "DEFAULT" if pretrained else None
+        weights = "DEFAULT" if staged else None
         self.model = maskrcnn_resnet50_fpn(
             weights=weights,
-            weights_backbone="DEFAULT" if pretrained else None)
+            weights_backbone="DEFAULT" if staged else None)
         
         self.model.transform.min_size = (image_size,)
         self.model.transform.max_size = image_size
@@ -169,7 +168,7 @@ class MaskRCNN(nn.Module):
         self.backbone_name = backbone_name
         loss_weights = {'loss_classifier': 2.0, 'loss_box_reg': 1.0, 'loss_mask': 1.0, 'loss_objectness': 1.5, 'loss_rpn_box_reg': 1.0}
 
-        self.pretrained = pretrained
+        self.staged = staged
  
         if backbone_name == "convnextv2_tiny":
             self.model.backbone = FiLMBackbone(
@@ -225,51 +224,29 @@ class MaskRCNN(nn.Module):
         }
 
     def set_training_stage(self, stage):
-        """
-        Sets which parts of the model are trainable based on the training stage.
-        Stage 1: Train RPN, ROI heads, and new input conv.
-        Stage 2: Unfreeze FPN.
-        Stage 3: Unfreeze layer4 of the ResNet backbone.
-        Stage 4: Unfreeze layer3 of the ResNet backbone.
-        Stage 5: Unfreeze all layers of the backbone.
-        """
+        if stage == "ConvNeXt" or stage >= 5:
+            self.model.requires_grad_(True)
+            return
 
-        if self.backbone_name == "convnextv2_tiny":
-            for parameter in self.model.backbone.body.parameters():
-                parameter.requires_grad = True
-                return 
-            
-        if not self.pretrained:
-            pass
+        backbone = self.model.backbone
+        backbone.requires_grad_(False)
+        if hasattr(backbone, "film"):
+            backbone.film.requires_grad_(True)
 
-        # Freeze backbone.
-        for parameter in self.model.backbone.parameters():
-            parameter.requires_grad = False
-
-        for parameter in self.model.backbone.film.parameters():
-            parameter.requires_grad = True
-
-
-        # Heads always train.
-        for parameter in self.model.rpn.parameters():
-            parameter.requires_grad = True
-
-        for parameter in self.model.roi_heads.parameters():
-            parameter.requires_grad = True
-
+        self.model.rpn.requires_grad_(True)
+        self.model.roi_heads.requires_grad_(True)
         if stage >= 2:
-            # Adapt the feature pyramid.
-            for parameter in self.model.backbone.fpn.parameters():
-                parameter.requires_grad = True
+            backbone.fpn.requires_grad_(True)
 
-        unfreeze = []
+        layers = self.backbone_stage_modules()
+        names = ["conv1"]
         if stage >= 3:
-            unfreeze.append("layer4")
+            names.append("layer4")
         if stage >= 4:
-            unfreeze.append("layer3")
-        if stage >= 5:
-            for parameter in self.model.parameters():
-                parameter.requires_grad = True
+            names.append("layer3")
+        for name in names:
+            for m in layers[name]:
+                m.requires_grad_(True)
 
     def _replace_input_conv(self, in_channels):
         """

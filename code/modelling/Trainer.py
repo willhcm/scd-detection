@@ -105,7 +105,7 @@ class Trainer():
         device,
         pretrained_encoder=None,
         backbone_name="resnet50",
-        pretrained=False,
+        staged=False,
         image_size=800,
         upgrade_heads=False,
         encode_resolution=None):
@@ -118,16 +118,15 @@ class Trainer():
             Directory of detector-training ``.npz`` tiles.
         device : str
             Device used for model training and batch placement.
-        pretrained : bool, default=False
-            Initialize the ResNet-50 Mask R-CNN from TorchVision weights and
-            use staged learning rates instead of scratch-training schedule.
+        staged : bool, default=False
+            Use staged learning rates instead of scratch-training schedule.
         """
         self.root = root
         self.dset = DatasetWrapper(root)
         self.device = device
         self.pretrained_encoder = pretrained_encoder
         self.backbone_name = backbone_name
-        self.pretrained = pretrained
+        self.staged = staged
         self.upgrade_heads = upgrade_heads
         self.image_size = image_size
         self.set_seed(42)
@@ -139,6 +138,34 @@ class Trainer():
         np.random.seed(seed)
         if torch.cuda.is_available():
             torch.cuda.manual_seed_all(seed)
+
+    def build_model(self):
+        return MaskRCNN(
+            backbone_name=self.backbone_name,
+            staged=self.staged,
+            upgrade_heads=self.upgrade_heads,
+            image_size=self.image_size)
+
+    def build_optimizer(self, model, epochs, backbone_lr, head_lr):
+        if self.backbone_name == "convnextv2_tiny" and self.pretrained_encoder is not None:
+            model.set_training_stage(stage="ConvNeXt")
+            optimizer = torch.optim.AdamW(convnext_param_groups(
+                model, backbone_lr=backbone_lr, head_lr=head_lr, decay=0.8, weight_decay=0.1))
+            warm = 5
+            warmup = torch.optim.lr_scheduler.LinearLR(optimizer, start_factor=0.01, total_iters=warm)
+            cosine = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs - warm, eta_min=1e-6)
+            scheduler = torch.optim.lr_scheduler.SequentialLR(optimizer, [warmup, cosine], milestones=[warm])
+            return optimizer, scheduler
+
+        if model.staged:
+            optimizer = build_staged_optimizer(model, weight_decay=1e-4)
+            apply_training_stage(model, optimizer, 1)
+            return optimizer, None
+
+        model.set_training_stage(stage=5)
+        optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=1e-4)
+        scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs, eta_min=1e-6)
+        return optimizer, scheduler
 
     def train_fold(
         self,
@@ -200,16 +227,12 @@ class Trainer():
         train_loader.dataset.return_diagnostics = True
         val_loader.dataset.record_stats = False
 
-        model = MaskRCNN(
-            backbone_name=self.backbone_name,
-            pretrained=self.pretrained,
-            upgrade_heads=self.upgrade_heads,
-            image_size=self.image_size)
-        
+        model = self.build_model()
         finetune_encoder = (
             self.backbone_name in {"convnextv2_tiny"}
             and self.pretrained_encoder is not None
         )
+
         if self.pretrained_encoder:
             encoder_path = Path(self.pretrained_encoder)
             if not encoder_path.is_file():
@@ -263,51 +286,15 @@ class Trainer():
         object_sizes = []
         real_object_diameters = []
 
-        if self.backbone_name == "convnextv2_tiny" and self.pretrained_encoder is not None:
-            model.set_training_stage(stage="ConvNeXt")
-            parameter_groups = convnext_param_groups(
-                model,
-                backbone_lr=backbone_lr,
-                head_lr=head_lr,
-                decay=0.8,
-                weight_decay=0.1,
-            )
-
-            optimizer = torch.optim.AdamW(parameter_groups)
-            
-            warm = 5
-            warmup = torch.optim.lr_scheduler.LinearLR(
-                optimizer, start_factor=0.01, total_iters=warm)
-
-            cosine = torch.optim.lr_scheduler.CosineAnnealingLR(
-                optimizer, T_max=epochs - warm, eta_min=1e-6)
-
-            scheduler = torch.optim.lr_scheduler.SequentialLR(
-                optimizer, [warmup, cosine], milestones=[warm])
-            
-        elif model.pretrained:
+        if model.staged:
             current_stage = 1
             stage_start = {1: 0, 2: 35, 3: 60, 4: 80, 5: 100}
             stage_end = {1: 35, 2: 60, 3: 80, 4: 100, 5: epochs}
-            optimizer = build_staged_optimizer(model, weight_decay=1e-4)
-            apply_training_stage(model, optimizer, current_stage)
-            scheduler = None
-            
-        else:
-            model.set_training_stage(stage=5)
-            optimizer = torch.optim.AdamW(
-                model.parameters(),
-                lr=1e-3,
-                weight_decay=1e-4,
-            )
-            scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
-                optimizer,
-                T_max=epochs,
-                eta_min=1e-6,
-            )
+
+        optimizer, scheduler = self.build_optimizer(model, epochs, backbone_lr, head_lr)
 
         for epoch in range(epochs):
-            if model.pretrained:
+            if model.staged:
                 if epoch == 35:
                     current_stage = 2
                     apply_training_stage(model, optimizer, current_stage)
@@ -331,7 +318,7 @@ class Trainer():
             pbar = tqdm(train_loader, desc=f"Epoch {epoch+1}/{epochs}")
 
             for i, (images, targets) in enumerate(pbar):
-                if model.pretrained:
+                if model.staged:
                     frac = (
                         epoch - stage_begin + i / len(train_loader)
                     ) / (stage_finish - stage_begin)
