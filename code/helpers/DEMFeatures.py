@@ -160,8 +160,15 @@ def handle_outliers(image, li, band_indices):
     Non-finite values are replaced with the median of the
     respective band.
     """
-    for band in ['DEM', 'DEM_SLOPE', 'RR', 'LAPLACE']:
-        band_index = band_indices.index(li[band])
+    for band in ['DEM', 'SLOPE', 'RR', 'LAPLACE']:
+
+        if band == 'SLOPE':
+            try:
+                band_index = band_indices.index(li["DEM_SLOPE"])
+            except:
+                band_index = band_indices.index(li["SLOPE"])
+        else:
+            band_index = band_indices.index(li[band])
         band_data = image[band_index]
 
         valid = np.isfinite(band_data)
