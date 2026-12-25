@@ -1,4 +1,4 @@
-import numpy as np
+import numpy as np # pyright: ignore[reportMissingImports]
 from scipy.ndimage import gaussian_filter, laplace, sobel
 DEFAULT_FEATURES = ["DEM", "DEM_SLOPE", "RR", "LAPLACE"]
 

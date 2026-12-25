@@ -1,5 +1,3 @@
-
-from modelling.MaskRCNN import _BANDS_TO_LOAD
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -14,6 +12,7 @@ sys.path.insert(0, str(CODE_DIR))
 from helpers.DEMFeatures import handle_outliers
 from helpers.VetoHelpers import VETO_SCALAR_NAMES, VETO_BAND_INDEX
 from modelling.ViT import ViTEncoder
+BANDS_TO_LOAD = ['DEM', 'SLOPE', 'RR', 'LAPLACE']
 
 class GradReverse(torch.autograd.Function):
     @staticmethod

@@ -23,7 +23,7 @@ sys.path.insert(0, str(CODE_DIR))
 
 from helpers.DEMFeatures import estimate_normalization_stats
 from helpers.MaskRCNNFunctions import collate_fn
-from helpers.VetoHelpers import VETO_BAND_INDEX, VETO_SCALAR_NAMES, _handle_outliers
+from helpers.VetoHelpers import VETO_BAND_INDEX, VETO_SCALAR_NAMES
 from modelling.MaskRCNN import MaskRCNNDataset
 from modelling.Veto import VetoDataset
 
