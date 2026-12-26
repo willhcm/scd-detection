@@ -645,19 +645,25 @@ class VetoTrainer():
 
             model.eval()
             val_loss = 0.0
-            all_labels, all_preds = [], []
+            all_labels, all_probs = [], []
 
             with torch.no_grad():
-                for context, candidate, mask, scalars, labels, region in val_loader:
-                    context = context.to(self.device)
-                    candidate = candidate.to(self.device)
-                    mask = mask.to(self.device)
-                    scalars = scalars.to(self.device)
+                for context, candidate, mask, scalars, labels, _ in val_loader:
                     labels = labels.to(self.device)
-                    region = region.to(self.device)
+                    logits, _ = model(
+                        candidate.to(self.device),
+                        mask.to(self.device),
+                        context.to(self.device),
+                        scalars.to(self.device))
+                    
+                    logits = logits.squeeze(1)
+                    val_loss += criterion(logits, labels).item()
+                    all_probs.extend(torch.sigmoid(logits).cpu().tolist())
+                    all_labels.extend(labels.cpu().tolist())
 
-                    logits, _ = model(candidate, mask, context, scalars)
-                    val_loss += criterion(logits.squeeze(1), labels).item()
+            val_loss /= len(val_loader)
+            val_losses.append(val_loss)
+            scheduler.step()
 
             all_labels = np.array(all_labels)
             all_probs = np.array(all_probs)
