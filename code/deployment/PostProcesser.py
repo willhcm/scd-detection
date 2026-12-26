@@ -6,26 +6,34 @@ import torch
 import deployment.config as config
 from rasterio.enums import Resampling
 from rasterio.transform import from_bounds
-from helpers.VetoHelpers import build_veto_data, normalise_veto_data, VETO_BAND_INDEX
+from helpers.VetoHelpers import build_veto_data, VETO_BAND_INDEX
 from loaders.Cogs import WindowedDataSource
 import os
 from pathlib import Path
 import gc
+from helpers.DEMFeatures import handle_outliers
+from helpers.VetoHelpers import (
+    build_veto_data,
+    VETO_BAND_INDEX,
+    VETO_SCALAR_NAMES,
+)
+_BANDS_TO_LOAD = ["DEM", "SLOPE", "RR", "LAPLACE"]
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
-class Object():
-    """ Takes a regionprops object and extracts the relevant attributes for vetoing. Allows addition of other attributes such as depth_width_ratio """
+class Object:
     def __init__(self, object):
         self.object = object
         self.depth_width_ratio = None
         self.depth = None
-        self.veto_embedding = None
-        self.circularity = (4 * np.pi * object.area) / (object.perimeter ** 2) if object.perimeter > 0 else 0.0
+        self.circularity = (
+            4 * np.pi * object.area / object.perimeter**2
+            if object.perimeter > 0 else 0.0
+        )
 
     def __getattr__(self, name):
-        if name == 'object':
+        if name == "object":
             raise AttributeError(name)
         return getattr(self.object, name)
 
@@ -34,11 +42,12 @@ class Object():
             "circ": self.circularity,
             "depth_m": np.nan if self.depth is None else float(self.depth),
             "dw_ratio": np.nan if self.depth_width_ratio is None else float(self.depth_width_ratio),
-            "elongation": self.object.axis_major_length / self.object.axis_minor_length if self.object.minor_axis_length > 0 else 0.0,
+            "elongation": (
+                self.object.axis_major_length / self.object.axis_minor_length
+                if self.object.minor_axis_length > 0 else 0.0
+            ),
             "eccentricity": self.object.eccentricity,
-            'embedding': self.veto_embedding if self.veto_embedding is not None else np.nan,
         }
-
 
 class PostProcessor:
     """
@@ -123,51 +132,47 @@ class PostProcessor:
 
         return mask
 
-    def _make_tile(
-        self,
-        obj,
-        transform,
-        crs):
+    def _make_tile(self, obj, transform, crs):
 
         row_c, col_c = obj.centroid
-        
         cx, cy = transform * (col_c, row_c)
 
-        # Candidate diameter from the deployment raster.
+        # Candidate diameter in metres.
         prediction_pixel_res = abs(float(transform.a))
-
-        # object size
-        diameter_m = (obj.equivalent_diameter_area * prediction_pixel_res)
-        crop_width_m = (diameter_m / self.object_fraction)
-        
-        # wider DEM context around the same candidate centre.
-        # clip provides a minimum and maximum scene size to avoid tiny/massive context extents
-        context_width_m = np.clip(self.context_scale * crop_width_m, self.min_context_width_m, self.max_context_width_m)
-        candidate_width_m = float(diameter_m) * 2.0
-
-        context_half_width = context_width_m / 2.0
-        candidate_half_width = candidate_width_m / 2.0
-
-        context_bounds = (
-            cx - context_half_width,
-            cy - context_half_width,
-            cx + context_half_width,
-            cy + context_half_width,
-        )
-        candidate_bounds = (
-            cx - candidate_half_width,
-            cy - candidate_half_width,
-            cx + candidate_half_width,
-            cy + candidate_half_width,
+        diameter_m = float(
+            obj.equivalent_diameter_area * prediction_pixel_res
         )
 
-        dem = self.dem_source.reproject_to_shape(
+        # Match VetoDatasetMaker.
+        context_width_m = float(np.clip(
+            self.context_scale * diameter_m,
+            self.min_context_width_m,
+            self.max_context_width_m,
+        ))
+
+        candidate_width_m = 2.0 * diameter_m
+
+        def square_bounds(cx, cy, width):
+            half = width / 2.0
+            return (
+                cx - half,
+                cy - half,
+                cx + half,
+                cy + half,
+            )
+
+        context_bounds = square_bounds(cx, cy, context_width_m)
+        candidate_bounds = square_bounds(cx, cy, candidate_width_m)
+
+        # Read DEM crops.
+        context = self.dem_source.reproject_to_shape(
             target_crs=crs,
             tile_bounds=context_bounds,
             out_width=self.context_tile_size,
             out_height=self.context_tile_size,
             resampling=Resampling.bilinear,
         )
+
         candidate_dem = self.dem_source.reproject_to_shape(
             target_crs=crs,
             tile_bounds=candidate_bounds,
@@ -176,23 +181,23 @@ class PostProcessor:
             resampling=Resampling.bilinear,
         )
 
-        # similarly handles invalid DEM fetches
-        if dem is None or candidate_dem is None:
+        if context is None or candidate_dem is None:
             return None
 
-        dem = np.asarray(dem)
+        context = np.asarray(context)
         candidate_dem = np.asarray(candidate_dem)
 
-        if not np.isfinite(dem).any() or not np.isfinite(candidate_dem).any():
+        if not np.isfinite(context).any() or not np.isfinite(candidate_dem).any():
             return None
 
-        # gets mask in zoomed out scale for dem context
+        # Rasterise candidate into both crops.
         context_mask = self._object_mask_for_bounds(
             obj=obj,
             source_transform=transform,
             bounds=context_bounds,
             output_size=self.context_tile_size,
         )
+
         candidate_mask = self._object_mask_for_bounds(
             obj=obj,
             source_transform=transform,
@@ -200,9 +205,9 @@ class PostProcessor:
             output_size=self.context_tile_size,
         )
 
-        # build scalar features (e.g. candidate - annulus elevation delta)
-        image, candidate_image, scalar_features = build_veto_data(
-            context=dem,
+        # Shared feature construction with VetoDatasetMaker.
+        data = build_veto_data(
+            context=context,
             context_mask=context_mask,
             context_width_m=context_width_m,
             candidate_diameter_m=diameter_m,
@@ -210,54 +215,115 @@ class PostProcessor:
             candidate_mask=candidate_mask,
         )
 
-        # edit object, prior to normalisation
-        candidate = Object(obj)
-        candidate.depth_width_ratio = scalar_features[3]
-        candidate.depth = scalar_features[3] * diameter_m
-
-        # handles empty scalar features in case some error in calculation 
-        if image is None or candidate_image is None or scalar_features is None:
+        if data is None:
             return None
 
-        to_normalize = {
-            'dem': image[VETO_BAND_INDEX['DEM']],
-            'slope': image[VETO_BAND_INDEX['SLOPE']],
-            'scalar_features': scalar_features,
-            'candidate_dem': candidate_image[0],
-        }
+        # Four-band DEM representations.
+        image = self._normalise(data["context_image"])
+        candidate_image = self._normalise(data["candidate_image"])
 
-        dem, slope, scalar_features, candidate_dem = normalise_veto_data(
-            to_normalize,
-            norm_stats=self.norm_stats)
-        image = np.stack([dem, slope, context_mask.astype(np.float32)], axis=0).astype(np.float32)
-        candidate_image = np.stack(
-            [candidate_dem, candidate_image[1].astype(np.float32)],
-            axis=0,
+        # Match VetoDataset scalar preprocessing.
+        scalar_features = self._prepare_scalars(
+            data["scalar_features"]
         )
 
-        image = np.asarray(image, dtype=np.float32)
+        # Original candidate metadata.
+        candidate = Object(obj)
 
-        scalar_features = np.asarray(scalar_features, dtype=np.float32).reshape(-1)
+        # Scalar index 4 = depth_half_width_ratio.
+        candidate.depth_width_ratio = float(
+            data["scalar_features"][4]
+        )
+        candidate.depth = (
+            candidate.depth_width_ratio * diameter_m / 2.0
+        )
 
         return {
-            "image": np.ascontiguousarray(
-                image,
-                dtype=np.float32,
-            ),
+            "context": np.ascontiguousarray(image, dtype=np.float32),
             "candidate": np.ascontiguousarray(
-                candidate_image,
-                dtype=np.float32,
+                candidate_image, dtype=np.float32
+            ),
+            "candidate_mask": np.ascontiguousarray(
+                data["candidate_mask"], dtype=np.float32
             ),
             "scalar_features": np.ascontiguousarray(
-                scalar_features,
-                dtype=np.float32,
+                scalar_features, dtype=np.float32
             ),
             "obj": candidate,
             "context_bounds": context_bounds,
-            "crop_width_m": crop_width_m,
+            "crop_width_m": diameter_m,
             "context_width_m": context_width_m,
             "diameter_m": diameter_m,
         }
+
+
+    
+    def _prepare_scalars(self, scalars):
+        prepared = []
+
+        for name, value in zip(VETO_SCALAR_NAMES, scalars):
+            if np.isfinite(value):
+                median = self.norm_stats[name]["median"]
+                iqr = self.norm_stats[name]["iqr"]
+
+                if iqr > 0:
+                    value = (value - median) / iqr
+                else:
+                    value = 0.0
+            else:
+                value = 0.0
+
+            prepared.append(value)
+
+        return np.asarray(prepared, dtype=np.float32)
+
+
+    def _normalise(self, image):
+        band_indices = [VETO_BAND_INDEX[b] for b in _BANDS_TO_LOAD]
+
+        # Exactly the same outlier handling as VetoDataset.
+        image = handle_outliers(
+            image,
+            VETO_BAND_INDEX,
+            band_indices,
+        )
+
+        dem = image[VETO_BAND_INDEX["DEM"]]
+
+        valid = np.isfinite(dem)
+        if not valid.any():
+            raise ValueError("DEM contains no finite pixels")
+
+        dem_median = np.median(dem[valid])
+        dem_rel = np.where(valid, dem, dem_median) - dem_median
+
+        slope = image[VETO_BAND_INDEX["SLOPE"]]
+        rr = image[VETO_BAND_INDEX["RR"]]
+        laplace = image[VETO_BAND_INDEX["LAPLACE"]]
+
+        # Identical slope transformation to training.
+        slope = np.power(np.maximum(slope, 0), 0.25)
+
+        for band in _BANDS_TO_LOAD:
+            median = self.norm_stats[band]["median"]
+            iqr = self.norm_stats[band]["iqr"]
+
+            if band == "DEM":
+                dem_rel = dem_rel / iqr
+            elif band == "SLOPE":
+                slope = (slope - median) / iqr
+            elif band == "RR":
+                rr = (rr - median) / iqr
+            elif band == "LAPLACE":
+                laplace = (laplace - median) / iqr
+
+        out = np.stack(
+            [dem_rel, slope, rr, laplace],
+            axis=0,
+        )
+
+        return np.clip(out, -20, 20).astype(np.float32)
+
 
     @staticmethod
     def _apply_lut(lut, labeled, rows=2048):
@@ -281,7 +347,6 @@ class PostProcessor:
         objects = regionprops(labeled, cache=False)
 
         rejected_ids = []
-        embeddings = {}
         features = {}
 
         # init tracking ints and lists for each batch 
@@ -290,10 +355,11 @@ class PostProcessor:
         skipped = 0
         predicted = 0
 
-        batch_dem = []
+        batch_context = []
         batch_candidate = []
         batch_scalars = []
         batch_objs = []
+        batch_masks = []
 
         progress = tqdm(
             total=len(objects),
@@ -310,46 +376,49 @@ class PostProcessor:
             if not batch_objs:
                 return
 
-            # make torch tensor from batch and send to device
-            dem_tensor = torch.from_numpy(np.stack(batch_dem, axis=0)).to(self.device, dtype=torch.float32)
-            candidate_tensor = torch.from_numpy(
+            local_tensor = torch.from_numpy(
+                np.stack(batch_context, axis=0)
+            ).to(self.device, dtype=torch.float32)
+
+            broad_tensor = torch.from_numpy(
                 np.stack(batch_candidate, axis=0)
             ).to(self.device, dtype=torch.float32)
-            scalar_tensor = torch.from_numpy(np.stack(batch_scalars, axis=0)).to(self.device, dtype=torch.float32)
 
-            # predict
+            mask_tensor = torch.from_numpy(
+                np.stack(batch_masks, axis=0)
+            ).to(self.device, dtype=torch.float32)
+
+            scalar_tensor = torch.from_numpy(
+                np.stack(batch_scalars, axis=0)
+            ).to(self.device, dtype=torch.float32)
+
             with torch.inference_mode():
-
-                logits, embeds = self.model(
-                    dem_tensor,
-                    candidate_tensor,
+                logits, _ = self.model(
+                    local_tensor,
+                    mask_tensor,
+                    broad_tensor,
                     scalar_tensor,
-                    return_embeddings=True
                 )
 
-                logits = logits.view(-1)
+                probabilities = torch.sigmoid(logits.view(-1)).cpu().numpy()
 
-                embeds = embeds.cpu().numpy()
-
-                # sigmoid for probs
-                probabilities = torch.sigmoid(logits).cpu().numpy()
-
-            for i, (obj, probability) in enumerate(zip(batch_objs, probabilities) ):
+            for obj, probability in zip(batch_objs, probabilities):
                 features[obj.label] = obj.as_dict()
+
                 if probability >= self.veto_threshold:
                     accepted += 1
-                    embeddings[obj.label] = embeds[i]
                 else:
-                    embeddings[obj.label] = embeds[i]
                     rejected_ids.append(obj.label)
                     rejected += 1
+
                 predicted += 1
 
             # empty batch lists
-            batch_dem.clear()
+            batch_context.clear()
             batch_candidate.clear()
             batch_scalars.clear()
             batch_objs.clear()
+            batch_masks.clear()
 
         # make batches and send to model
         for obj in objects:
@@ -360,7 +429,6 @@ class PostProcessor:
                 skipped += 1
                 accepted += 1
 
-                embeddings[obj.label] = np.nan
                 features[obj.label] = Object(obj).as_dict()
 
                 # update progress
@@ -374,10 +442,11 @@ class PostProcessor:
                 continue
 
             # if can build, add to batch lists
-            batch_dem.append(tile["image"])
+            batch_context.append(tile["context"])
             batch_candidate.append(tile["candidate"])
             batch_scalars.append(tile["scalar_features"])
             batch_objs.append(tile['obj'])
+            batch_masks.append(tile["candidate_mask"])
 
             # when batch lists are full (i.e. at batch_size, send to model and predict)
             if len(batch_objs) >= self.batch_size:
@@ -421,7 +490,7 @@ class PostProcessor:
         lut = np.arange(labeled.max() + 1, dtype=np.int32)
         lut[rejected_ids] = 0
 
-        out = {"predictions": self._apply_lut(lut, labeled), "transform": transform, "crs": crs, "features": features, "embeddings": embeddings}
+        out = {"predictions": self._apply_lut(lut, labeled), "transform": transform, "crs": crs, "features": features}
 
         if 'rejected' in requested_returns:
             lut = np.zeros_like(lut)
