@@ -673,15 +673,6 @@ class VetoTrainer():
             ap = average_precision_score(all_labels, all_probs)
             aps.append(ap)
 
-            scheduler.step()
-
-            val_loss /= len(val_loader)
-            val_losses.append(val_loss)
-
-            # Calculate metrics
-            all_labels = np.array(all_labels)
-            all_preds = np.array(all_preds)
-
             accuracy = np.mean(all_labels == all_preds)
             precision = np.sum((all_preds == 1) & (all_labels == 1)) / (np.sum(all_preds == 1) + 1e-8)
             recall = np.sum((all_preds == 1) & (all_labels == 1)) / (np.sum(all_labels == 1) + 1e-8)
