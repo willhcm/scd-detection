@@ -300,7 +300,7 @@ class Trainer():
             if model.staged:
                 if epoch == 35:
                     current_stage = 2
-                    apply_training_stage(model, optimizer, current_stage, stage)
+                    apply_training_stage(model, optimizer, current_stage)
                 elif epoch == 60:
                     current_stage = 3
                     apply_training_stage(model, optimizer, current_stage)
