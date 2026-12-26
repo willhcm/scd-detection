@@ -108,8 +108,7 @@ class Trainer():
         backbone_name="resnet50",
         staged=False,
         image_size=800,
-        upgrade_heads=False,
-        encode_resolution=None):
+        upgrade_heads=False):
 
         """Create a trainer and connect it to a dataset wrapper.
 
@@ -171,11 +170,10 @@ class Trainer():
     def train_fold(
         self,
         folded_out_region,
-        epochs=50,
+        epochs=100,
         batch_size=8,
         out_path=None,
         random_train=False,
-        exclude_region=None,
         test_size=0.2,
         num_workers=4,
         backbone_lr=1e-4,
@@ -231,8 +229,7 @@ class Trainer():
         model = self.build_model()
         finetune_encoder = (
             self.backbone_name in {"convnextv2_tiny"}
-            and self.pretrained_encoder is not None
-        )
+            and self.pretrained_encoder is not None)
 
         if self.pretrained_encoder:
             encoder_path = Path(self.pretrained_encoder)

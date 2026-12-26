@@ -15,8 +15,6 @@ sys.path.insert(0, str(CODE_DIR))
 from modelling.Trainer import Trainer
 from modelling.MaskRCNN import MaskRCNN
 
-
-
 class MaskRCNNBaseline(nn.Module):
     backbone_name = "resnet50"
     set_training_stage = MaskRCNN.set_training_stage
@@ -128,16 +126,16 @@ class UNetBaseline(nn.Module):
 
 
 class BaselineTrainer(Trainer):
-    def __init__(self, root, device, model_type, image_size=800):
+    def __init__(self, root, device, model_type, staged=True, image_size=800):
         if model_type not in ("maskrcnn", "unet"):
             raise ValueError(f"Unknown model type: {model_type}")
-        super().__init__(root, device, image_size=image_size)
+        super().__init__(root, device, staged=staged, image_size=image_size)
         self.model_type = model_type
 
     def build_model(self):
         if self.model_type == "unet":
             return UNetBaseline()
-        return MaskRCNNBaseline(image_size=self.image_size)
+        return MaskRCNNBaseline(staged=self.staged, image_size=self.image_size)
 
     def build_optimizer(self, model, epochs, backbone_lr, head_lr):
         if self.model_type == "maskrcnn":
