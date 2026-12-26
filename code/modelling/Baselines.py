@@ -26,7 +26,8 @@ class MaskRCNNBaseline(nn.Module):
         self.staged = staged
 
         self.model = maskrcnn_resnet50_fpn(
-            weights_backbone="DEFAULT" if staged else None,
+            weights="DEFAULT" if staged else None,
+            weights_backbone=None,
             trainable_backbone_layers=5 if staged else None,
             min_size=image_size,
             max_size=image_size,
