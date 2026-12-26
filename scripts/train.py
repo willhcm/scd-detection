@@ -25,7 +25,7 @@ def main(
     device="cuda" if torch.cuda.is_available() else "cpu", 
     test_size=0.2,
     workers=4,
-    pretrained=False,
+    staged=False,
     image_size=800,
     upgrade_heads=False):
 
@@ -53,7 +53,7 @@ def main(
         Model type to train, such as ``"MaskRCNN"`` or ``"UNET"``.
     pretrained_encoder : str, optional
         Path to a pretrained encoder state dictionary for the Mask R-CNN backbone.
-    pretrained : bool, optional
+    staged : bool, optional
         Initialize the ResNet-50 Mask R-CNN with TorchVision pretrained weights.
         Enables staged learning rates; scratch training uses end-to-end cosine decay.
     upgrade_heads : bool, optional
@@ -81,7 +81,7 @@ def main(
         device=device,
         pretrained_encoder=pretrained_encoder,
         backbone_name=backbone_name,
-        pretrained=pretrained,
+        staged = staged,
         vit_patch_size=vit_patch_size,
         vit_embed_dim=vit_embed_dim,
         vit_depth=vit_depth,
@@ -155,7 +155,7 @@ if __name__ == "__main__":
     parser.add_argument("--vit_depth", type=int, default=12)
     parser.add_argument("--vit_num_heads", type=int, default=3)
     parser.add_argument(
-        "--pretrained",
+        "--staged",
         action="store_true",
         help=(
             "Initialize Mask R-CNN with TorchVision pretrained weights and "

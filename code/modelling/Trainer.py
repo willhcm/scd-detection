@@ -279,8 +279,9 @@ class Trainer():
         mask_ap50s = []
         froc = pr = None
         bbox_ious = []
-        patience = epochs if finetune_encoder else 30
+        patience = epochs if finetune_encoder or model.staged else 30
         bad_epochs = 0
+        best_ap = -1.0
         best_ap = 0.0
         best_state = None
         best_epoch = -1
@@ -299,7 +300,7 @@ class Trainer():
             if model.staged:
                 if epoch == 35:
                     current_stage = 2
-                    apply_training_stage(model, optimizer, current_stage)
+                    apply_training_stage(model, optimizer, current_stage, stage)
                 elif epoch == 60:
                     current_stage = 3
                     apply_training_stage(model, optimizer, current_stage)
@@ -310,7 +311,7 @@ class Trainer():
                     current_stage = 5
                     apply_training_stage(model, optimizer, current_stage)
 
-                self.report_lrs(optimizer)
+                print(self.report_lrs(optimizer))
                 stage_begin = stage_start[current_stage]
                 stage_finish = stage_end[current_stage]
 
