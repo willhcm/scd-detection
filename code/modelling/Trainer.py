@@ -174,7 +174,7 @@ class Trainer():
     def train_fold(
         self,
         folded_out_region,
-        epochs=100,
+        epochs=120,
         batch_size=8,
         out_path=None,
         random_train=False,
