@@ -84,7 +84,7 @@ class Deployer:
 
         self.veto_model = None
         if self.cfg.to_veto:
-            self.veto_model = Vetoer()
+            self.veto_model = Vetoer(n_regions=1)
             self.veto_model.load_state_dict(veto_model_dict['state'])
             self.veto_norm_stats = veto_model_dict['norm_stats'] 
             self.veto_model.to(self.cfg.device)
