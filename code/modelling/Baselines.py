@@ -35,6 +35,7 @@ class MaskRCNNBaseline(nn.Module):
             image_std=[1.0] * in_channels)
         self._replace_heads(num_classes)
         self._replace_input_conv(in_channels)
+        self.model.backbone.film = nn.Identity()
 
     def _replace_heads(self, num_classes):
         """
