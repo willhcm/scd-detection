@@ -80,7 +80,7 @@ class Deployer:
             model_state_dict.get("backbone_name", "resnet50"),
             upgrade_heads=model_state_dict.get("upgrade_heads", False),
             encode_resolution=self.cfg.encode_resolution,
-        )
+            model_type=model_state_dict.get("model_type"))
 
         self.veto_model = None
         if self.cfg.to_veto:

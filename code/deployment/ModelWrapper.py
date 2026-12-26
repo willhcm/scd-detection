@@ -4,6 +4,7 @@ CODE_DIR = Path("../../code").resolve()
 sys.path.insert(0, str(CODE_DIR))
 from modelling.MaskRCNN import MaskRCNN
 import torch
+from modelling.Baselines import load_baseline
 
 class ModelWrapper:
     """
@@ -17,19 +18,23 @@ class ModelWrapper:
         mask_threshold=0.40,
         backbone_name="resnet50",
         upgrade_heads=False,
-        encode_resolution=True):
+        encode_resolution=True,
+        model_type=None,
+        staged=True):
 
-        self.model = MaskRCNN(
-            backbone_name=backbone_name,
-            upgrade_heads=upgrade_heads,
-            encode_resolution=encode_resolution,
-        )
+        if model_type is None:
+            self.model = MaskRCNN(backbone_name=backbone_name, upgrade_heads=upgrade_heads)
+        else:
+            self.model = load_baseline(model_type, staged)
+
         self.model.load_state_dict(model_dict)
+        self.model.eval()
         self.score_threshold = score_threshold
         self.mask_threshold = mask_threshold
 
-        # drop low-score boxes before masks get pasted, same final output
-        self.model.model.roi_heads.score_thresh = score_threshold
+        # U-Net has no box head
+        if hasattr(self.model.model, "roi_heads"):
+            self.model.model.roi_heads.score_thresh = score_threshold
 
     def _pred_mask_rcnn(self, images, resolutions, device):
 

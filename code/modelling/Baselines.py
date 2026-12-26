@@ -126,10 +126,10 @@ class UNetBaseline(nn.Module):
 
 
 class BaselineTrainer(Trainer):
-    def __init__(self, root, device, model_type, staged=True, image_size=800):
+    def __init__(self, root, device, model_type, image_size=800):
         if model_type not in ("maskrcnn", "unet"):
             raise ValueError(f"Unknown model type: {model_type}")
-        super().__init__(root, device, staged=staged, image_size=image_size)
+        super().__init__(root, device, staged=model_type == "maskrcnn", image_size=image_size)
         self.model_type = model_type
 
     def build_model(self):
@@ -151,3 +151,8 @@ class BaselineTrainer(Trainer):
                     "folded_out_region": folded_out_region,
                     "model_type": self.model_type},
                     out_path / f"{self.model_type}_baseline.pt")
+
+def load_baseline(model_type, staged=True):
+    if model_type == "unet":
+        return UNetBaseline()
+    return MaskRCNNBaseline(staged=staged)
