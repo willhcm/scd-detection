@@ -369,6 +369,7 @@ class Trainer():
                 losses = sum(loss for loss in loss_dict.values())
 
                 losses.backward()
+                torch.nn.utils.clip_grad_norm_(model.parameters(), 5.0)
                 optimizer.step()
 
                 loss_names = list(loss_dict)
