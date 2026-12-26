@@ -34,6 +34,10 @@ def label_objects(labels, centres=True):
     Returns the pixel area of each blob and, unless ``centres`` is False,
     their centres of mass as an (n, 2) array of (row, col).
     """
+
+    if labels.ndim == 0 and labels.item() is None:  # background tile
+        labels = np.zeros((2, 2), dtype=np.uint8)
+        
     mask = np.squeeze(labels) > 0
     blobs, n = label(mask)
     if n == 0:
