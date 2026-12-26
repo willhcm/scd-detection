@@ -701,6 +701,9 @@ class VetoTrainer():
                 best_state = copy.deepcopy(model.state_dict())
                 bad_epochs = 0
                 print(f"New best model at epoch {best_epoch} with AP={best_ap:.4f}")
+                opt_state = copy.deepcopy(optimizer.state_dict())
+                sched_state = copy.deepcopy(scheduler.state_dict())
+                self.save_checkpoint(best_state, out_path, opt_state, sched_state, folded_out_region)
             else:
                 bad_epochs += 1
 
@@ -736,5 +739,18 @@ class VetoTrainer():
 
         return
 
+    def save_checkpoint(self, state, out_path, opt_state, sched_state, folded_out_region):
+        """Save veto weights with normalization and fold metadata."""
+        print('saving checkpoint...')
+        norm_stats = self.dset.normalization_stats
+        out = {'state': state,
+               'norm_stats': norm_stats,
+               'optimizer_state': opt_state,
+               'scheduler_state': sched_state,
+               'folded_out_region': folded_out_region}
 
-    
+        torch.save(out, out_path / f"Vetoer_checkpoint.pt")
+
+        print(f"Saved Vetoer checkpoint to {out_path / f'Vetoer_checkpoint.pt'}")
+
+        return
