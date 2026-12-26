@@ -126,8 +126,7 @@ class UNetBaseline(nn.Module):
             "boxes": probs.new_tensor(boxes).reshape(-1, 4),
             "labels": torch.tensor(labels, dtype=torch.long, device=probs.device),
             "scores": torch.stack(scores) if scores else probs.new_zeros(0),
-            "masks": torch.stack(masks) if masks else probs.new_zeros((0, 1, *probs.shape[-2:])),
-        }
+            "masks": torch.stack(masks) if masks else probs.new_zeros((0, 1, *probs.shape[-2:]))}
 
 
 class BaselineTrainer(Trainer):

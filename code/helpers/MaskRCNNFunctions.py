@@ -141,9 +141,10 @@ def evaluate_maskrcnn_metrics(model, val_loader, device, mask_thresh=0.5, score_
     scores_all, hits_all = [], []
     n_gt = n_images = 0
 
-    roi_heads = model.model.roi_heads
-    old_thresh = roi_heads.score_thresh
-    roi_heads.score_thresh = 0.0
+    roi_heads = getattr(model.model, "roi_heads", None)  # U-Net has none
+    if roi_heads is not None:
+        old_thresh = roi_heads.score_thresh
+        roi_heads.score_thresh = 0.0
 
     try:
         with torch.no_grad():
@@ -201,7 +202,8 @@ def evaluate_maskrcnn_metrics(model, val_loader, device, mask_thresh=0.5, score_
                     pfp += (pred & ~gt).sum().item()
                     pfn += (~pred & gt).sum().item()
     finally:
-        roi_heads.score_thresh = old_thresh
+        if roi_heads is not None:
+            roi_heads.score_thresh = old_thresh
 
     scores_arr = np.asarray(scores_all)
     hits_arr = np.asarray(hits_all, dtype=bool)
