@@ -167,6 +167,10 @@ class Trainer():
         scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs, eta_min=1e-6)
         return optimizer, scheduler
 
+    def report_lrs(self, optimizer):
+        """Return a dictionary of learning rates for each parameter group."""
+        return {f"group_{i}": param_group["lr"] for i, param_group in enumerate(optimizer.param_groups)}
+
     def train_fold(
         self,
         folded_out_region,
@@ -306,6 +310,7 @@ class Trainer():
                     current_stage = 5
                     apply_training_stage(model, optimizer, current_stage)
 
+                self.report_lrs(optimizer)
                 stage_begin = stage_start[current_stage]
                 stage_finish = stage_end[current_stage]
 
