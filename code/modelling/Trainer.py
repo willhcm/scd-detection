@@ -17,6 +17,7 @@ from pathlib import Path
 import sys
 CODE_DIR = Path("../../code").resolve()
 sys.path.insert(0, str(CODE_DIR))
+from sklearn.metrics import average_precision_score
 
 from modelling.MaskRCNN import MaskRCNN
 from modelling.Veto import Vetoer
@@ -608,7 +609,8 @@ class VetoTrainer():
         precisions = []
         recalls = []
         f1s = []
-        best_loss = 100000
+        aps = []
+        best_ap, best_epoch = -1.0, 0
         best_state = None
         patience = 20
         bad_epochs = 0
@@ -641,8 +643,7 @@ class VetoTrainer():
 
             model.eval()
             val_loss = 0.0
-            all_labels = []
-            all_preds = []
+            all_labels, all_preds = [], []
 
             with torch.no_grad():
                 for context, candidate, mask, scalars, labels, region in val_loader:
@@ -654,12 +655,14 @@ class VetoTrainer():
                     region = region.to(self.device)
 
                     logits, _ = model(candidate, mask, context, scalars)
-                    loss = criterion(logits.squeeze(1), labels)
-                    val_loss += loss.item()
+                    val_loss += criterion(logits.squeeze(1), labels).item()
 
-                    preds = torch.sigmoid(logits).squeeze() > veto_threshold
-                    all_labels.extend(labels.cpu().view(-1).numpy())
-                    all_preds.extend(preds.cpu().view(-1).numpy())
+            all_labels = np.array(all_labels)
+            all_probs = np.array(all_probs)
+            all_preds = all_probs > veto_threshold
+
+            ap = average_precision_score(all_labels, all_probs)
+            aps.append(ap)
 
             scheduler.step()
 
@@ -688,13 +691,14 @@ class VetoTrainer():
                 f"Precision: {precision:.4f} | "
                 f"Recall: {recall:.4f} | "
                 f"F1 Score: {f1_score:.4f}",
+                f"Average Precision: {ap:.4f}",
                 flush=True)
 
-            if val_loss < best_loss:
-                best_loss = copy.copy(val_loss)
-                best_state = copy.deepcopy(model.state_dict()) # prevents accidental overwriting of best model state with more training epochs.
+            if ap > best_ap:
+                best_ap, best_epoch = ap, epoch + 1
+                best_state = copy.deepcopy(model.state_dict())
                 bad_epochs = 0
-                print(f"New best model at epoch {epoch+1} with Val Loss={best_loss:.4f}")
+                print(f"New best model at epoch {best_epoch} with AP={best_ap:.4f}")
             else:
                 bad_epochs += 1
 
@@ -708,11 +712,11 @@ class VetoTrainer():
             "accuracies": accuracies,
             "precisions": precisions,
             "recalls": recalls,
-            "f1s": f1s
-        }
+            "aps": aps,
+            "f1s": f1s}
 
         self.save_model(best_state, out_path, folded_out_region)
-        print(f"Saving model with best loss: {best_loss:.4f} at epoch {epoch+1 - bad_epochs}")
+        print(f"Saved model with best AP: {best_ap:.4f} from epoch {best_epoch}")
         np.savez_compressed(out_path / f"veto_training_metrics_fold_{folded_out_region}.npz", **results)
         return results
 

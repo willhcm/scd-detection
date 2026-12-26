@@ -556,9 +556,10 @@ class VetoDatasetWrapper():
         train_set, val_set = VetoDataset(self.train_paths, self.normalization_stats, augment=True), VetoDataset(self.val_paths, self.normalization_stats, augment=False)
 
 
-        train_loader = DataLoader(train_set, shuffle=True, batch_size=batch_size, num_workers=4, persistent_workers=True, pin_memory=True)
-        val_loader = DataLoader(val_set, shuffle=False, batch_size=batch_size, num_workers=4, persistent_workers=True, pin_memory=True)
-
+        loader_args = dict(batch_size=batch_size, num_workers=4, prefetch_factor=4,
+                           persistent_workers=True, pin_memory=True)
+        train_loader = DataLoader(train_set, shuffle=True, **loader_args)
+        val_loader = DataLoader(val_set, shuffle=False, **loader_args)
         return train_loader, val_loader
 
     def _get_region(self, path):
