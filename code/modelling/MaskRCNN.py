@@ -25,7 +25,7 @@ from functools import partial
 from torchvision.models.detection.rpn import RPNHead
 from torchvision.models.detection.faster_rcnn import FastRCNNConvFCHead
 from torchvision.models.detection.mask_rcnn import MaskRCNNHeads
-
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
 _BANDS_TO_LOAD = ['DEM', 'DEM_SLOPE', 'RR', 'LAPLACE']
 
@@ -320,9 +320,9 @@ class MaskRCNNDataset(Dataset):
 
     def save_paths(self, run, name, folded_out_region=None):
         if folded_out_region is not None:
-            np.savez(CODE_DIR / f"{name}_paths_{run}_{folded_out_region}.npz", self.paths)
+            np.savez(REPO_ROOT / 'paths' / f"{name}_paths_{run}_{folded_out_region}.npz", self.paths)
         else:
-            np.savez(CODE_DIR / f"{name}_paths_{run}.npz", self.paths)
+            np.savez(REPO_ROOT / 'paths' / f"{name}_paths_{run}.npz", self.paths)
 
     def _mask_to_instances(self, mask):
         """

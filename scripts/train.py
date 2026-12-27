@@ -93,8 +93,7 @@ def main(
             out_path,
             epochs=epochs,
             batch_size=batch_size,
-            num_workers=workers,
-        )
+            num_workers=workers)
 
     elif random_split:
         trainer.random_split(
