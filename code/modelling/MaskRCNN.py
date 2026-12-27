@@ -148,14 +148,11 @@ class MaskRCNN(nn.Module):
 
         if backbone_name not in {"resnet50", "convnextv2_tiny"}:
             raise ValueError(f"Unsupported Mask R-CNN backbone: {backbone_name}")
-        if staged and backbone_name != "resnet50":
-            raise ValueError(
-                "TorchVision detection weights are only supported with the ResNet-50 backbone.")
         if image_size < 1:
             raise ValueError("image_size must be positive")
 
         # changed proposal thresholds 
-        weights = "DEFAULT" if staged else None
+        weights = "DEFAULT" if backbone_name == "resnet50" else None
         self.model = maskrcnn_resnet50_fpn(
             weights=weights,
             weights_backbone="DEFAULT" if staged else None)
@@ -223,9 +220,6 @@ class MaskRCNN(nn.Module):
         }
 
     def set_training_stage(self, stage):
-        if stage == "ConvNeXt" or stage >= 5:
-            self.model.requires_grad_(True)
-            return
 
         backbone = self.model.backbone
         backbone.requires_grad_(False)

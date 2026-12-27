@@ -152,7 +152,7 @@ class Trainer():
 
     def build_optimizer(self, model, epochs, backbone_lr, head_lr):
         if self.backbone_name == "convnextv2_tiny" and self.pretrained_encoder is not None:
-            model.set_training_stage(stage="ConvNeXt")
+            model.requires_grad_(True)
             optimizer = torch.optim.AdamW(convnext_param_groups(
                 model, backbone_lr=backbone_lr, head_lr=head_lr, decay=0.8, weight_decay=0.1))
             warm = 5
@@ -166,7 +166,6 @@ class Trainer():
             apply_training_stage(model, optimizer, 1)
             return optimizer, None
 
-        model.set_training_stage(stage=5)
         optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=1e-4)
         scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs, eta_min=1e-6)
         return optimizer, scheduler
