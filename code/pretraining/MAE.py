@@ -152,11 +152,9 @@ class ConvNeXtV2FCMAE(nn.Module):
 
         target = target_raw
         if self.norm_pix_loss:
-            target_mean = target_raw.mean(dim=-1, keepdim=True)
-            target_std = torch.sqrt(
-                target_raw.var(dim=-1, keepdim=True, unbiased=False) + 1e-6
-            )
-            target = (target_raw - target_mean) / target_std
+            t = target_raw.unflatten(-1, (self.in_channels, -1))
+            var, mean = torch.var_mean(t, dim=-1, correction=0, keepdim=True)
+            target = ((t - mean) / (var + 1e-6).sqrt()).flatten(2)
         elif return_details:
             target_mean = torch.zeros_like(target_raw[..., :1])
             target_std = torch.ones_like(target_raw[..., :1])

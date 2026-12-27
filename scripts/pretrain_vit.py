@@ -104,8 +104,8 @@ def main():
         decoder_embed_dim=args.decoder_embed_dim,
         decoder_depth=args.decoder_depth,
         image_size=args.image_size,
-        norm_pix_loss=not args.no_norm_pix_loss,
-    )
+        norm_pix_loss=not args.no_norm_pix_loss)
+    
     run_pretraining(
         model,
         args,
@@ -113,8 +113,7 @@ def main():
         encoder_name="ViT encoder",
         resolution_conditioned=True,
         progress=True,
-        require_best_state=True,
-    )
+        require_best_state=True)
 
 
 if __name__ == "__main__":
