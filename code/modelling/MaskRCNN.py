@@ -12,6 +12,7 @@ import torch.nn as nn
 from torchvision.models.detection.faster_rcnn import FastRCNNPredictor
 from torchvision.models.detection.mask_rcnn import MaskRCNNPredictor
 from torchvision.ops.feature_pyramid_network import FeaturePyramidNetwork, LastLevelMaxPool
+from torchvision.models.detection import MaskRCNN_ResNet50_FPN_Weights
 import torch
 from torch.utils.data import Dataset
 import random
@@ -161,6 +162,8 @@ class MaskRCNN(nn.Module):
                 ConvNeXtV2FPN(in_channels=self.in_channels))
             if upgrade_heads:
                 self._upgrade_heads()
+            else:
+                self._load_coco_heads()
         else:
             self._replace_input_conv(self.in_channels)
             self.model.backbone = FiLMBackbone(self.model.backbone)
@@ -172,7 +175,13 @@ class MaskRCNN(nn.Module):
         # multiplies each named loss the model returns
         self.loss_weights = loss_weights or {}
 
-        self.set_training_stage(stage=1)
+    def _load_coco_heads(self):
+        """Load the COCO-pretrained heads into the model."""
+        state = MaskRCNN_ResNet50_FPN_Weights.COCO_V1.get_state_dict(progress=True)
+        for name in ("rpn", "roi_heads"):
+            prefix = name + "."
+            getattr(self.model, name).load_state_dict(
+                {k.removeprefix(prefix): v for k, v in state.items() if k.startswith(prefix)})
 
     def _upgrade_heads(self):
         gn = partial(nn.GroupNorm, 32)

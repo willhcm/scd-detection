@@ -156,8 +156,9 @@ class Trainer():
             apply_training_stage(model, optimizer, 1)
             return optimizer, None
 
+        model.requires_grad_(True)
+
         if self.backbone_name == "convnextv2_tiny" and self.pretrained_encoder is not None:
-            model.requires_grad_(True)
             optimizer = torch.optim.AdamW(convnext_param_groups(
                 model, backbone_lr=backbone_lr, head_lr=head_lr, decay=0.8, weight_decay=0.1))
             warm = 5
@@ -292,10 +293,6 @@ class Trainer():
         # populate weights (if pretrained_encoder is specified)
         if self.pretrained_encoder:
             model = self.populate_model(model)
-
-        # report the model architecture and parameter counts for transparency during training
-        self.summarise(model, train_loader, val_loader)
-
         
         device = torch.device(self.device)
         model.to(device)
@@ -327,6 +324,9 @@ class Trainer():
             stage_end = {1: 35, 2: 60, 3: 80, 4: 100, 5: epochs}
 
         optimizer, scheduler = self.build_optimizer(model, epochs, backbone_lr, head_lr)
+
+        # report the model architecture and parameter counts for transparency during training
+        self.summarise(model, train_loader, val_loader)
 
         for epoch in range(epochs):
             if model.staged:
