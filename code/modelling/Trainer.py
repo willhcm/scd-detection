@@ -151,6 +151,11 @@ class Trainer():
             image_size=self.image_size)
 
     def build_optimizer(self, model, epochs, backbone_lr, head_lr):
+        if model.staged:
+            optimizer = build_staged_optimizer(model, weight_decay=1e-4)
+            apply_training_stage(model, optimizer, 1)
+            return optimizer, None
+
         if self.backbone_name == "convnextv2_tiny" and self.pretrained_encoder is not None:
             model.requires_grad_(True)
             optimizer = torch.optim.AdamW(convnext_param_groups(
@@ -160,11 +165,6 @@ class Trainer():
             cosine = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs - warm, eta_min=1e-6)
             scheduler = torch.optim.lr_scheduler.SequentialLR(optimizer, [warmup, cosine], milestones=[warm])
             return optimizer, scheduler
-
-        if model.staged:
-            optimizer = build_staged_optimizer(model, weight_decay=1e-4)
-            apply_training_stage(model, optimizer, 1)
-            return optimizer, None
 
         optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=1e-4)
         scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs, eta_min=1e-6)

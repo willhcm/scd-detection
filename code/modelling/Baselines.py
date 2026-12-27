@@ -206,7 +206,7 @@ class BaselineTrainer:
     def __init__(self, root, device, model_type, image_size=800):
         if model_type not in ("maskrcnn", "unet"):
             raise ValueError(f"Unknown model type: {model_type}")
-        self.dset = DatasetWrapper(root)
+        self.dset = DatasetWrapper(root, seed=42)
         self.device = torch.device(device)
         self.model_type = model_type
         self.image_size = image_size

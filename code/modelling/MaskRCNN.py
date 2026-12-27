@@ -228,7 +228,7 @@ class MaskRCNN(nn.Module):
 
         self.model.rpn.requires_grad_(True)
         self.model.roi_heads.requires_grad_(True)
-        if stage >= 2:
+        if stage >= 2 or self.backbone_name == "convnextv2_tiny":
             backbone.fpn.requires_grad_(True)
 
         layers = self.backbone_stage_modules()
@@ -237,6 +237,9 @@ class MaskRCNN(nn.Module):
             names.append("layer4")
         if stage >= 4:
             names.append("layer3")
+        if stage >= 5:
+            names += ["layer2", "layer1"]
+
         for name in names:
             for m in layers[name]:
                 m.requires_grad_(True)
