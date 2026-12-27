@@ -127,8 +127,6 @@ class DatasetWrapper:
 
         self.all_paths = paths
         train_paths, val_paths = train_test_split(paths, test_size=test_size, random_state=42)
-        np.savez(CODE_DIR / "train_paths.npz", train_paths)
-        np.savez(CODE_DIR / "val_paths.npz", val_paths)
         return self._prepare(train_paths, val_paths)
 
     def generate_dataset(self, test_region=None):

@@ -109,8 +109,7 @@ def create_convnextv2_tiny_encoder(in_channels=4):
         pretrained=False,
         in_chans=in_channels,
         features_only=True,
-        out_indices=(0, 1, 2, 3),
-    )
+        out_indices=(0, 1, 2, 3))
 
 
 class ConvNeXtV2FPN(nn.Module):
