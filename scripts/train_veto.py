@@ -19,6 +19,8 @@ def parse_args():
     parser.add_argument("--batch_size", type=int, default=8)
     parser.add_argument("--run", type=str, required=True, help="Name of the run to save the best model and training metrics.")
     parser.add_argument("--encoder", type=str, required=True, help="Path to the pretrained encoder checkpoint.")
+    parser.add_argument("--resume", type=str, default=None, help="Path to a checkpoint to resume training from.")
+    parser.add_argument("--resume_from", type=int, default=None, help="Epoch number to resume training from.")
 
     return parser.parse_args()
 
@@ -45,7 +47,7 @@ def main():
         out_dir.mkdir(parents=True, exist_ok=True)
 
         trainer = VetoTrainer(args.root, device, args.encoder)
-        trainer.train(region, args.epochs, args.batch_size, out_dir)
+        trainer.train(region, args.epochs, args.batch_size, out_dir, resume=args.resume, resume_from=args.resume_from)
 
 if __name__ == "__main__":
     main()

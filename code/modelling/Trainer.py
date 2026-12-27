@@ -196,7 +196,7 @@ class Trainer():
         ----------
         folded_out_region : str or None
             Region excluded from training for a geographic holdout.
-        epochs : int, default=50
+        epochs : int, default=120
             Maximum number of epochs.
         batch_size : int, default=8
             Number of tiles per optimization batch.
@@ -576,7 +576,7 @@ class VetoTrainer():
         if torch.cuda.is_available():
             torch.cuda.manual_seed_all(seed)
 
-    def train(self, folded_out_region, epochs, batch_size, out_path, veto_threshold=0.5):
+    def train(self, folded_out_region, epochs, batch_size, out_path, veto_threshold=0.5, resume_from=None, resume=None):
         """Train, validate, and save the candidate veto classifier.
 
         The wrapper supplies context images, candidate masks, scalar features,
@@ -606,6 +606,30 @@ class VetoTrainer():
         model.to(self.device)
         optimizer = torch.optim.Adam(model.parameters(), lr=1e-5, weight_decay=1e-4)
         scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs, eta_min=1e-7)
+
+        if resume is not None:
+                checkpoint = torch.load(resume, map_location='cuda')
+                required_keys = {
+                    "state",
+                    "optimizer_state",
+                    "scheduler_state",
+                }
+                missing_keys = required_keys.difference(checkpoint)
+                if missing_keys:
+                    missing = ", ".join(sorted(missing_keys))
+                    raise ValueError(f"Checkpoint is missing required state: {missing}")
+        
+                start_epoch = resume_from
+                if start_epoch >= epochs:
+                    raise ValueError(
+                        f"Checkpoint is at epoch {start_epoch}; --epochs must be greater "
+                        "to continue training."
+                    )
+                model.load_state_dict(checkpoint["state"])
+                optimizer.load_state_dict(checkpoint["optimizer_state"])
+                scheduler.load_state_dict(checkpoint["scheduler_state"])
+        
+                print(f"Resuming from epoch {start_epoch} using {resume}")
 
         train_losses = []
         val_losses = []
