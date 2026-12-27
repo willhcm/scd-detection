@@ -178,6 +178,7 @@ class Trainer():
         epochs=120,
         batch_size=8,
         out_path=None,
+        run=None,
         random_train=False,
         test_size=0.2,
         num_workers=4,
@@ -232,12 +233,12 @@ class Trainer():
         val_loader.dataset.record_stats = False
 
         train_loader.dataset.save_paths(
-            run=out_path.name if out_path is not None else "run",
+            run=run,
             name="train",
             folded_out_region=folded_out_region)
 
         val_loader.dataset.save_paths(
-            run=out_path.name if out_path is not None else "run",
+            run=run,
             name="val",
             folded_out_region=folded_out_region)
 
@@ -495,7 +496,7 @@ class Trainer():
 
         return results, best_state 
 
-    def LORO_CV(self, regions, out_path, epochs=50, batch_size=8, num_workers=4):
+    def LORO_CV(self, regions, out_path, epochs=50, batch_size=8, num_workers=4, run=None):
         """Run :meth:`train_fold` once for each held-out region.
 
         Each fold receives its own directory and checkpoint. A compressed
@@ -512,7 +513,8 @@ class Trainer():
                 out_path=fold_out_path,
                 epochs=epochs,
                 batch_size=batch_size,
-                num_workers=num_workers)
+                num_workers=num_workers,
+                run=run)
 
         np.savez_compressed(out_path / "LORO_CV_results.npz", **results)
         
@@ -525,6 +527,7 @@ class Trainer():
         exclude_region=None,
         test_size=0.2,
         num_workers=4,
+        run=None
     ):
         """Train one reproducible random 80/20 split.
 
@@ -543,6 +546,7 @@ class Trainer():
             random_train=True,
             test_size=test_size,
             num_workers=num_workers,
+            run=run
         )
 
         np.savez_compressed(fold_out_path / "random_split_results.npz", **results)

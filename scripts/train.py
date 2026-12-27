@@ -93,7 +93,8 @@ def main(
             out_path,
             epochs=epochs,
             batch_size=batch_size,
-            num_workers=workers)
+            num_workers=workers
+            run=run)
 
     elif random_split:
         trainer.random_split(
@@ -102,7 +103,8 @@ def main(
             batch_size=batch_size,
             exclude_region=folded_out_regions[0] if folded_out_regions else None,
             test_size=test_size,
-            num_workers=workers)
+            num_workers=workers,
+            run=run)
 
     else:
         trainer.train_fold(
@@ -110,7 +112,8 @@ def main(
             epochs=epochs,
             batch_size=batch_size,
             out_path=out_path,
-            num_workers=workers)
+            num_workers=workers,
+            run=run)
 
 
 if __name__ == "__main__":
