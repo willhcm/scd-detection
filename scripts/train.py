@@ -11,7 +11,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 def main(
     root,
     folded_out_regions=None,
-    epochs=50,
+    epochs=120,
     batch_size=8,
     run=None,
     pretrained_encoder=None,

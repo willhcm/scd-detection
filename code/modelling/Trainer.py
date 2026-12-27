@@ -15,10 +15,10 @@ the corresponding normalization statistics for the deployment veto stage.
 
 from pathlib import Path
 import sys
-CODE_DIR = Path("../../code").resolve()
+CODE_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(CODE_DIR))
 from sklearn.metrics import average_precision_score
-
+from torchinfo import summary
 from modelling.MaskRCNN import MaskRCNN
 from modelling.Veto import Vetoer
 from loaders.DatasetTools import DatasetWrapper, VetoDatasetWrapper
@@ -174,6 +174,55 @@ class Trainer():
         """Return a dictionary of learning rates for each parameter group."""
         return {f"group_{i}": param_group["lr"] for i, param_group in enumerate(optimizer.param_groups)}
 
+    def save_paths(self, train_loader, val_loader, run, folded_out_region):
+        """Save the training and validation paths for reproducibility."""
+        train_loader.dataset.save_paths(
+            run=run,
+            name="train",
+            folded_out_region=folded_out_region)
+
+        val_loader.dataset.save_paths(
+            run=run,
+            name="val",
+            folded_out_region=folded_out_region)
+
+    def populate_model(self, model):
+        encoder_path = Path(self.pretrained_encoder)
+
+        if not encoder_path.is_file():
+            raise FileNotFoundError(f"Pretrained encoder checkpoint not found: {encoder_path}")
+        
+        encoder_state = torch.load(encoder_path, map_location="cpu", weights_only=True)
+
+        if self.backbone_name == "convnextv2_tiny":
+            model.model.backbone.body.load_state_dict(encoder_state, strict=True)
+        else:
+            model.model.backbone.load_state_dict(encoder_state, strict=True)
+
+        print(f"Loaded pretrained backbone from {encoder_path}")
+        return model
+
+    def summarise(self, model, train_loader, val_loader):
+        """Print a summary of the model architecture and parameter counts."""
+
+        print(f"Training on {len(train_loader.dataset)} samples, validating on {len(val_loader.dataset)} samples.")
+        print(f"Training device: {self.device}; batches per epoch: {len(train_loader)}.", flush=True)
+        print(f"Training with {len(train_loader)} batches of size {next(iter(train_loader)).__len__()}.")
+        print(f'Input channels: {model.in_channels}.')
+        images, targets = next(iter(train_loader))
+        images = list(images)
+        targets = [{k: v for k, v in t.items() if k != "_physical_resolution"} for t in targets]
+        resolutions = torch.stack([t["resolution"] for t in targets])
+
+        print('\nModel summary:\n')
+        print(summary(
+            model,
+            input_data=[images, resolutions, targets],
+            device=self.device,
+            depth=4,
+            col_names=["input_size", "output_size", "num_params", "trainable"],
+            verbose=0), flush=True)
+
     def train_fold(
         self,
         folded_out_region,
@@ -234,50 +283,20 @@ class Trainer():
         train_loader.dataset.return_diagnostics = True
         val_loader.dataset.record_stats = False
 
-        train_loader.dataset.save_paths(
-            run=run,
-            name="train",
-            folded_out_region=folded_out_region)
+        # save the training and validation paths for reproducibility and validity checks
+        self.save_paths(train_loader, val_loader, run, folded_out_region)
 
-        val_loader.dataset.save_paths(
-            run=run,
-            name="val",
-            folded_out_region=folded_out_region)
-
+        # build the model
         model = self.build_model()
-        finetune_encoder = (
-            self.backbone_name in {"convnextv2_tiny"}
-            and self.pretrained_encoder is not None)
 
+        # populate weights (if pretrained_encoder is specified)
         if self.pretrained_encoder:
-            encoder_path = Path(self.pretrained_encoder)
-            if not encoder_path.is_file():
-                raise FileNotFoundError(
-                    f"Pretrained encoder checkpoint not found: {encoder_path}"
-                )
-            encoder_state = torch.load(
-                encoder_path,
-                map_location="cpu",
-                weights_only=True,
-            )
-            if self.backbone_name == "convnextv2_tiny":
-                model.model.backbone.body.load_state_dict(
-                    encoder_state,
-                    strict=True,
-                )
+            model = self.populate_model(model)
 
-            else:
-                model.model.backbone.load_state_dict(
-                    encoder_state,
-                    strict=True,
-                )
-            print(f"Loaded pretrained backbone from {encoder_path}")
+        # report the model architecture and parameter counts for transparency during training
+        self.summarise(model, train_loader, val_loader)
 
-        print(f"Training on {len(train_loader.dataset)} samples, validating on {len(val_loader.dataset)} samples.")
-        print(f"Training device: {self.device}; batches per epoch: {len(train_loader)}.", flush=True)
-        print(f"Training with {len(train_loader)} batches of size {batch_size}.")
-        print(f'Input channels: {model.in_channels}.')
-
+        
         device = torch.device(self.device)
         model.to(device)
 
@@ -293,7 +312,7 @@ class Trainer():
         mask_ap50s = []
         froc = pr = None
         bbox_ious = []
-        patience = epochs if finetune_encoder or model.staged else 30
+        patience = epochs if model.staged else 30
         bad_epochs = 0
         best_ap = -1.0
         best_state = None
@@ -324,7 +343,6 @@ class Trainer():
                     current_stage = 5
                     apply_training_stage(model, optimizer, current_stage)
 
-                print(self.report_lrs(optimizer))
                 stage_begin = stage_start[current_stage]
                 stage_finish = stage_end[current_stage]
 
@@ -624,28 +642,28 @@ class VetoTrainer():
         scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs, eta_min=1e-7)
 
         if resume is not None:
-                checkpoint = torch.load(resume, map_location='cuda')
-                required_keys = {
-                    "state",
-                    "optimizer_state",
-                    "scheduler_state",
-                }
-                missing_keys = required_keys.difference(checkpoint)
-                if missing_keys:
-                    missing = ", ".join(sorted(missing_keys))
-                    raise ValueError(f"Checkpoint is missing required state: {missing}")
-        
-                start_epoch = resume_from
-                if start_epoch >= epochs:
-                    raise ValueError(
-                        f"Checkpoint is at epoch {start_epoch}; --epochs must be greater "
-                        "to continue training."
-                    )
-                model.load_state_dict(checkpoint["state"])
-                optimizer.load_state_dict(checkpoint["optimizer_state"])
-                scheduler.load_state_dict(checkpoint["scheduler_state"])
-        
-                print(f"Resuming from epoch {start_epoch} using {resume}")
+            checkpoint = torch.load(resume, map_location='cuda')
+            required_keys = {
+                "state",
+                "optimizer_state",
+                "scheduler_state",
+            }
+            missing_keys = required_keys.difference(checkpoint)
+            if missing_keys:
+                missing = ", ".join(sorted(missing_keys))
+                raise ValueError(f"Checkpoint is missing required state: {missing}")
+    
+            start_epoch = resume_from
+            if start_epoch >= epochs:
+                raise ValueError(
+                    f"Checkpoint is at epoch {start_epoch}; --epochs must be greater "
+                    "to continue training."
+                )
+            model.load_state_dict(checkpoint["state"])
+            optimizer.load_state_dict(checkpoint["optimizer_state"])
+            scheduler.load_state_dict(checkpoint["scheduler_state"])
+    
+            print(f"Resuming from epoch {start_epoch} using {resume}")
 
         train_losses = []
         val_losses = []

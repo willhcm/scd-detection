@@ -4,7 +4,7 @@ import numpy as np
 from rasterio.enums import Resampling
 from rasterio.features import rasterize
 from rasterio.transform import from_bounds
-CODE_DIR = Path("../../code").resolve()
+CODE_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(CODE_DIR))
 from helpers.VetoHelpers import VETO_SCALAR_NAMES, build_veto_data, x_y_to_long_lat
 from loaders.Cogs import ShapeLabels, WindowedDataSource

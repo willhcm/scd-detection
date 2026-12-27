@@ -1,5 +1,4 @@
 import argparse
-from html import parser
 import sys
 from pathlib import Path
 
@@ -38,7 +37,7 @@ def main():
             veto_model_state_path="models/BR/BrazilVetoer.pt",
             run_name=f"baseline/{args.model}_predict",
             device=args.device,
-            resolutions=[5, 10, 15, 20, 25, 30],
+            resolutions=[10, 15, 20, 25, 30],
             score_threshold=0.7,
             veto_threshold=0.7,
             keep_threshold=0.5,

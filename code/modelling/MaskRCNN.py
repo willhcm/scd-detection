@@ -20,6 +20,7 @@ from scipy.ndimage import label, find_objects
 import cv2
 from tqdm.auto import tqdm
 
+from pretraining.MAE import create_convnextv2_encoder
 from helpers.DEMFeatures import handle_outliers
 from functools import partial
 from torchvision.models.detection.rpn import RPNHead
@@ -101,21 +102,10 @@ class FiLMBackbone(nn.Module):
         return {k: v * (1 + gamma) + beta for k, v in feats.items()}
 
 
-def create_convnextv2_tiny_encoder(in_channels=4):
-    import timm
-
-    return timm.create_model(
-        "convnextv2_tiny",
-        pretrained=False,
-        in_chans=in_channels,
-        features_only=True,
-        out_indices=(0, 1, 2, 3))
-
-
 class ConvNeXtV2FPN(nn.Module):
     def __init__(self, in_channels=4, out_channels=256):
         super().__init__()
-        self.body = create_convnextv2_tiny_encoder(in_channels)
+        self.body = create_convnextv2_encoder(in_channels, size='tiny')
         self.fpn = FeaturePyramidNetwork(
             self.body.feature_info.channels(),
             out_channels,
