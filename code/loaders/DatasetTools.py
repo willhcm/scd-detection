@@ -63,14 +63,15 @@ class DatasetWrapper:
     (``report_object_distribution``, ``plot_object_distribution``, both splits).
     """
 
-    def __init__(self, root_dir):
+    def __init__(self, root_dir, seed=42):
         self.root_dir = Path(root_dir)
+        self.seed = seed
         self.all_paths = []
         self.train_paths = []
         self.val_paths = []
         self.test_paths = []
         self.normalization_stats = {}
-        self._reset_stats()
+        self._reset_stats()        
 
     def get_loaders(
         self,
@@ -126,7 +127,7 @@ class DatasetWrapper:
             print(f"Excluding region {exclude_region} from dataset. {len(paths)} tiles remaining.")
 
         self.all_paths = paths
-        train_paths, val_paths = train_test_split(paths, test_size=test_size, random_state=42)
+        train_paths, val_paths = train_test_split(paths, test_size=test_size, random_state=self.seed)
         return self._prepare(train_paths, val_paths)
 
     def generate_dataset(self, test_region=None):
@@ -526,6 +527,7 @@ class VetoDatasetWrapper():
     def __init__(self, root):
         """Initialize the candidate-data root and statistics container."""
         self.root = Path(root)
+        self.seed = 42
         self.normalization_stats = {}
 
     def get_loaders(self, random_train=True, folded_out_region=None, batch_size=16):
@@ -540,7 +542,7 @@ class VetoDatasetWrapper():
         all_paths = list(self.root.glob('*.npz'))
 
         if random_train:
-            self.train_paths, self.val_paths = train_test_split(all_paths, test_size=0.2, random_state=42)
+            self.train_paths, self.val_paths = train_test_split(all_paths, test_size=0.2, random_state=self.seed)
         elif not random_train and folded_out_region is not None:
             self.train_paths = []
             self.val_paths = []

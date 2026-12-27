@@ -121,9 +121,12 @@ class Trainer():
             Device used for model training and batch placement.
         staged : bool, default=False
             Use staged learning rates instead of scratch-training schedule.
+        seed : int, default=42
+            Random seed for reproducibility.
         """
+
         self.root = root
-        self.dset = DatasetWrapper(root)
+        self.dset = DatasetWrapper(root, seed)
         self.device = device
         self.pretrained_encoder = pretrained_encoder
         self.backbone_name = backbone_name
