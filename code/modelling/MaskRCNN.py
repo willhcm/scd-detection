@@ -319,6 +319,12 @@ class MaskRCNNDataset(Dataset):
     def __len__(self):
         return len(self.paths)
 
+    def save_paths(self, run, name, folded_out_region=None):
+        if folded_out_region is not None:
+            np.savez(CODE_DIR / f"{name}_paths_{run}_{folded_out_region}.npz", self.paths)
+        else:
+            np.savez(CODE_DIR / f"{name}_paths_{run}.npz", self.paths)
+
     def _mask_to_instances(self, mask):
         """
         Converts a binary mask into instance masks, bounding boxes, and other relevant information.

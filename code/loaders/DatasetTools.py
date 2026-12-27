@@ -37,7 +37,7 @@ def label_objects(labels, centres=True):
 
     if labels.ndim == 0 and labels.item() is None:  # background tile
         labels = np.zeros((2, 2), dtype=np.uint8)
-        
+
     mask = np.squeeze(labels) > 0
     blobs, n = label(mask)
     if n == 0:
@@ -79,8 +79,8 @@ class DatasetWrapper:
         random_train=False,
         test_size=0.2,
         num_workers=0,
-        pin_memory=False,
-    ):
+        pin_memory=False):
+
         """Build the detector train and validation loaders.
 
         This is the main handoff to ``Trainer``. It selects a geographic
@@ -106,8 +106,8 @@ class DatasetWrapper:
             num_workers=num_workers,
             collate_fn=collate_fn,
             pin_memory=pin_memory,
-            persistent_workers=num_workers > 0,
-        )
+            persistent_workers=num_workers > 0)
+        
         train_loader = DataLoader(train_set, sampler=sampler, **loader_args)
         val_loader = DataLoader(val_set, shuffle=False, **loader_args)
         return train_loader, val_loader
@@ -119,7 +119,7 @@ class DatasetWrapper:
         validation tiles. The returned training dataset enables augmentation;
         validation does not.
         """
-        paths = list(self.root_dir.glob("*.npz"))
+        paths = sorted(self.root_dir.glob("*.npz"))
 
         if exclude_region:
             paths = [p for p in paths if self._tile_meta(p)["region"] != exclude_region]
@@ -127,6 +127,8 @@ class DatasetWrapper:
 
         self.all_paths = paths
         train_paths, val_paths = train_test_split(paths, test_size=test_size, random_state=42)
+        np.savez(CODE_DIR / "train_paths.npz", train_paths)
+        np.savez(CODE_DIR / "val_paths.npz", val_paths)
         return self._prepare(train_paths, val_paths)
 
     def generate_dataset(self, test_region=None):
@@ -141,7 +143,7 @@ class DatasetWrapper:
             return self.generate_random_split()
 
         train_paths, val_paths = [], []
-        for path in self.root_dir.glob("*.npz"):
+        for path in sorted(self.root_dir.glob("*.npz")):
             if self._tile_meta(path)["region"] == test_region:
                 val_paths.append(path)
             else:

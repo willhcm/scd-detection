@@ -230,6 +230,16 @@ class Trainer():
         train_loader.dataset.return_diagnostics = True
         val_loader.dataset.record_stats = False
 
+        train_loader.dataset.save_paths(
+            run=out_path.name if out_path is not None else "run",
+            name="train",
+            folded_out_region=folded_out_region)
+
+        val_loader.dataset.save_paths(
+            run=out_path.name if out_path is not None else "run",
+            name="val",
+            folded_out_region=folded_out_region)
+
         model = self.build_model()
         finetune_encoder = (
             self.backbone_name in {"convnextv2_tiny"}
@@ -282,7 +292,6 @@ class Trainer():
         patience = epochs if finetune_encoder or model.staged else 30
         bad_epochs = 0
         best_ap = -1.0
-        best_ap = 0.0
         best_state = None
         best_epoch = -1
         seen_resolutions = []

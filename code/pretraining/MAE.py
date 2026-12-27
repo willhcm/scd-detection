@@ -22,8 +22,8 @@ class ConvNeXtV2DecoderBlock(nn.Module):
             channels,
             kernel_size=7,
             padding=3,
-            groups=channels,
-        )
+            groups=channels)
+        
         self.norm = nn.LayerNorm(channels, eps=1e-6)
         self.pwconv1 = nn.Linear(channels, channels * 4)
         self.act = nn.GELU()
@@ -172,6 +172,6 @@ class ConvNeXtV2FCMAE(nn.Module):
                 "target_raw": target_raw,
                 "target_mean": target_mean,
                 "target_std": target_std,
-                "encoder_features": encoded,
-            }
+                "encoder_features": encoded}
+        
         return loss
