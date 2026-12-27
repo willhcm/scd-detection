@@ -108,7 +108,8 @@ class Trainer():
         backbone_name="resnet50",
         staged=False,
         image_size=800,
-        upgrade_heads=False):
+        upgrade_heads=False,
+        seed=42):
 
         """Create a trainer and connect it to a dataset wrapper.
 
@@ -129,7 +130,7 @@ class Trainer():
         self.staged = staged
         self.upgrade_heads = upgrade_heads
         self.image_size = image_size
-        self.set_seed(42)
+        self.set_seed(seed)
 
     @staticmethod
     def set_seed(seed):

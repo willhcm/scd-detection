@@ -23,6 +23,7 @@ def main(
     workers=4,
     staged=False,
     image_size=800,
+    seed=42,
     upgrade_heads=False):
 
     """Train an SCD detection MaskRCNN using the selected training strategy.
@@ -80,6 +81,7 @@ def main(
         staged = staged,
         upgrade_heads=upgrade_heads,
         image_size=image_size,
+        seed=seed
     )
     out_path = REPO_ROOT / "results" / "training" / run
     out_path.mkdir(parents=True, exist_ok=True)
@@ -120,6 +122,7 @@ if __name__ == "__main__":
     parser.add_argument("--batch_size", type=int, default=8, help="Batch size for training.")
     parser.add_argument("--workers", type=int, default=4, help="DataLoader worker processes.")
     parser.add_argument("--run", type=str, default=None, help="Name of the run to save the best model and training metrics.")
+    parser.add_argument("--seed", type=int, default=42, help="seed.")
     parser.add_argument(
         "--image_size",
         type=int,
