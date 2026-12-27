@@ -142,10 +142,6 @@ if __name__ == "__main__":
         default="resnet50",
         help="Mask R-CNN feature extractor: ResNet-50, ConvNeXt V2 Tiny, or ViT.",
     )
-    parser.add_argument("--vit_patch_size", type=int, default=16)
-    parser.add_argument("--vit_embed_dim", type=int, default=192)
-    parser.add_argument("--vit_depth", type=int, default=12)
-    parser.add_argument("--vit_num_heads", type=int, default=3)
     parser.add_argument(
         "--staged",
         action="store_true",
