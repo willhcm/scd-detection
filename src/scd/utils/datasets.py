@@ -102,6 +102,18 @@ class DatasetWrapper:
         self.all_paths = paths
         train_paths, val_paths = train_test_split(paths, test_size=test_size, random_state=self.seed)
         return self._prepare(train_paths, val_paths)
+
+    def generate_dataset(self, folded_out_region):
+        """Split into training and validation sets by region. Returns (train, val) datasets."""
+        paths = sorted(self.root_dir.glob("*.npz"))
+        self.all_paths = paths
+
+        train_paths = [p for p in paths if self._tile_meta(p)["region"] != folded_out_region]
+        val_paths = [p for p in paths if self._tile_meta(p)["region"] == folded_out_region]
+
+        print(f"Training on {len(train_paths)} tiles from regions other than {folded_out_region}.")
+        print(f"Validating on {len(val_paths)} tiles from region {folded_out_region}.")
+        return self._prepare(train_paths, val_paths)
     
     def _prepare(self, train_paths, val_paths):
         self.train_paths, self.val_paths = train_paths, val_paths
