@@ -3,4 +3,4 @@
 results/
 tests/
 notebooks/
-
+*.egg-info/

@@ -1,0 +1,306 @@
+import numpy as np # 
+from scipy.ndimage import gaussian_filter, laplace, sobel
+import pyproj
+from scipy.ndimage import distance_transform_edt
+from skimage.measure import perimeter
+
+VETO_SCALAR_NAMES = (
+    "candidate_mean_slope",
+    "annulus_mean_slope",
+    "log_diameter",
+    "circularity",
+    "depth_half_width_ratio")
+
+VETO_BAND_INDEX = {"DEM": 0, "SLOPE": 1, "RR": 2, "LAPLACE": 3, "MASK": 4}
+DEFAULT_FEATURES = ["DEM", "DEM_SLOPE", "RR", "LAPLACE"]
+
+def dem_slope(dem):
+    sx = sobel(dem, axis=0)
+    sy = sobel(dem, axis=1)
+    return np.sqrt(sx ** 2 + sy ** 2).astype(np.float32)
+
+
+def residual_relief(dem, sigma_px):
+    dem = np.asarray(dem, dtype=np.float64)
+    smooth = gaussian_filter(dem, sigma=sigma_px)
+    return (dem - smooth).astype(np.float32)
+
+
+def dem_laplacian(dem):
+    return laplace(dem).astype(np.float32)
+
+
+def derive_dem_bands(dem, sigma_px=15):
+    dem = np.asarray(dem, dtype=np.float32)
+    return np.stack(
+        (
+            dem,
+            dem_slope(dem),
+            residual_relief(dem, sigma_px),
+            dem_laplacian(dem),
+        )
+    ).astype(np.float32)
+
+def _prepared_tile_resolution(archive):
+    return float(archive["res"])
+
+def estimate_normalization_stats(
+    paths,
+    n_pixels_per_tile=10000,
+    seed=42):
+    """
+    Estimate training-set normalization statistics.
+
+    Each training tile contributes approximately the same number
+    of randomly sampled valid pixels.
+
+    DEM is centred independently per tile using its median.
+    Slope is transformed using a fourth-root transform.
+    Outliers are clipped to the 0.5th and 99.5th percentiles.
+
+    Returns:
+        dict containing median/IQR and sample counts for:
+            DEM, SLOPE, LAPLACE, RR
+        Also includes maximum tile resolution.
+    """
+
+    if not paths:
+        raise ValueError("Cannot compute statistics without tiles")
+
+    if n_pixels_per_tile < 1:
+        raise ValueError("n_pixels_per_tile must be positive")
+
+    rng = np.random.default_rng(seed)
+
+    channels = {
+        "DEM": "DEM",
+        "SLOPE": "DEM_SLOPE",
+        "RR": "RR",
+        "LAPLACE": "LAPLACE",
+    }
+
+    samples = {
+        name: [] for name in channels
+    }
+
+    max_res = 0.0
+
+    if len(paths) > 1000:
+        paths = rng.choice(paths, size=1000, replace=False)
+
+    for path in paths:
+        with np.load(path, allow_pickle=False) as tile:
+
+            resolution = _prepared_tile_resolution(tile)
+
+            if not np.isfinite(resolution) or resolution <= 0:
+                raise ValueError(
+                    f"Invalid resolution in {path}: {resolution}"
+                )
+
+            max_res = max(max_res, resolution)
+
+            names = DEFAULT_FEATURES
+            image = tile.get("image") if tile.get("image") is not None else tile.get("data")
+
+            valid = np.isfinite(image).all(axis=0).ravel()
+            idx = np.flatnonzero(valid)
+
+            if len(idx) == 0:
+                continue
+
+            chosen = rng.choice(
+                idx,
+                size=min(n_pixels_per_tile, len(idx)),
+                replace=False,
+            )
+
+            for channel, layer_name in channels.items():
+
+                band = image[names.index(layer_name)].ravel()
+                vals = band[chosen].astype(np.float64)
+
+                if channel == "SLOPE":
+                    vals = np.power(np.maximum(vals, 0), 0.25)
+
+                elif channel == "DEM":
+                    tile_median = np.median(band[valid])
+                    vals = vals - tile_median
+
+                samples[channel].append(vals)
+
+    stats = {}
+
+    for channel_name, channel_samples in samples.items():
+
+        if not channel_samples:
+            raise RuntimeError(
+                f"No valid samples found for {channel_name}"
+            )
+
+        values = np.concatenate(channel_samples)
+
+        # Clip outliers
+        lower, upper = np.percentile(values, [1, 99])
+        values = np.clip(values, lower, upper)
+
+        # Calculate normalization statistics
+        median = np.median(values)
+        q25, q75 = np.percentile(values, [25, 75])
+        iqr = q75 - q25
+
+        if not np.isfinite(iqr) or iqr <= 0:
+            raise RuntimeError(
+                f"IQR is invalid for {channel_name}: {iqr}"
+            )
+
+        stats[channel_name] = {
+            "median": float(median),
+            "iqr": float(iqr),
+            "n_samples": int(len(values)),
+        }
+
+    stats["max_res"] = float(max_res)
+
+    return stats
+
+def handle_outliers(image, li, band_indices):
+    """
+    Handle outliers in the DEM, Slope, RR, and Laplace bands
+    by clipping to the 0.5th and 99.5th percentiles.
+
+    Non-finite values are replaced with the median of the
+    respective band.
+    """
+    for band in ['DEM', 'SLOPE', 'RR', 'LAPLACE']:
+
+        if band == 'SLOPE':
+            try:
+                band_index = band_indices.index(li["DEM_SLOPE"])
+            except:
+                band_index = band_indices.index(li["SLOPE"])
+        else:
+            band_index = band_indices.index(li[band])
+        band_data = image[band_index]
+
+        valid = np.isfinite(band_data)
+
+        if not valid.any():
+            raise ValueError(f"{band} contains no finite pixels")
+
+        valid_data = band_data[valid]
+
+        fill_value = np.median(valid_data)
+        lo, hi = np.percentile(valid_data, [1, 99])
+
+        band_data = np.where(valid, band_data, fill_value)
+        band_data = np.clip(band_data, lo, hi)
+
+        image[band_index] = band_data
+
+    return image
+
+
+
+# ChatGPT assistance with _make_annulus and dem context functions
+def _make_annulus(mask):
+    """Ring around the candidate, sized relative to its equivalent radius.
+
+    Returns the mask (with a centre pixel set if it was empty) and the ring.
+    """
+    mask = mask.astype(bool)
+
+    if not mask.any():
+        mask = mask.copy()
+        mask[mask.shape[0] // 2, mask.shape[1] // 2] = True
+
+    radius = max(np.sqrt(mask.sum() / np.pi), 1.0)
+    distance = distance_transform_edt(~mask)
+
+    inner = max(1.0, 0.5 * radius)
+    outer = max(3.0, 2.5 * radius)
+    annulus = (distance >= inner) & (distance <= outer)
+
+    # very small or clipped candidates
+    if annulus.sum() < 16:
+        annulus = (distance > 0) & (distance <= max(5.0, 4.0 * radius))
+
+    return mask, annulus
+
+def _fill_nodata(dem):
+    """Replace non-finite pixels with the median. None if nothing is finite."""
+    dem = np.asarray(dem)
+    valid = np.isfinite(dem)
+    if not valid.any():
+        return None
+
+    filled = np.where(valid, dem, np.median(dem[valid])).astype(np.float32)
+    return filled, valid
+
+
+def _circularity(mask):
+    p = perimeter(mask)
+    return 4 * np.pi * np.count_nonzero(mask) / p**2 if p else 0.0
+
+
+def build_veto_data(
+    context,
+    context_mask,
+    context_width_m,
+    candidate_diameter_m,
+    candidate,
+    candidate_mask):
+
+    """Band images, scalar features and mask for one candidate.
+
+    Returns None if either DEM crop has no finite pixels.
+    """
+    context_data = _fill_nodata(context)
+    candidate_data = _fill_nodata(candidate)
+    if context_data is None or candidate_data is None:
+        return None
+
+    context, context_valid = context_data
+    candidate, candidate_valid = candidate_data
+    candidate_mask = np.asarray(candidate_mask).astype(bool)
+    context_mask, annulus = _make_annulus(np.asarray(context_mask))
+
+    # prefer real DEM pixels, with fallbacks where a region has none
+    inside_context = context_mask & context_valid
+    if not inside_context.any():
+        inside_context = context_mask
+
+    annulus = annulus & context_valid
+    if not annulus.any():
+        annulus = context_valid & ~context_mask
+
+    inside_candidate = candidate_mask & candidate_valid
+    if not inside_candidate.any():
+        inside_candidate = np.ones_like(candidate_mask)
+
+    pixel_size_m = float(context_width_m) / context.shape[1]
+    grad_y, grad_x = np.gradient(context, pixel_size_m)
+    slope = np.hypot(grad_x, grad_y).astype(np.float32)
+
+    depth = np.median(candidate[inside_candidate]) - float(np.mean(context[annulus]))
+
+    scalar_features = np.asarray([
+        np.mean(slope[inside_context]),
+        np.mean(slope[annulus]),
+        np.log1p(candidate_diameter_m),
+        _circularity(candidate_mask),
+        depth / (candidate_diameter_m / 2.0),
+    ], dtype=np.float32)
+
+    return {
+        "context_image": derive_dem_bands(context),
+        "candidate_image": derive_dem_bands(candidate),
+        "scalar_features": scalar_features,
+        "candidate_mask": candidate_mask.astype(np.float32),
+    }
+
+
+def x_y_to_long_lat(x, y, current_crs, target_crs="EPSG:4326"):
+    """Reproject a point. Returns (lon, lat) for the default target."""
+    transformer = pyproj.Transformer.from_crs(current_crs, target_crs, always_xy=True)
+    return transformer.transform(x, y)
