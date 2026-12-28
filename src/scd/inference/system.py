@@ -22,23 +22,15 @@ def _get_cpu_count():
 
 @dataclass(frozen=True)
 class SystemConfig:
-
-    # CPU resources
-    cpu_count: int = None
-
-    # Processing configuration
-    gdal_threads: int = None
+    cpu_count: int | None = None
 
     def __post_init__(self):
-
         if self.cpu_count is None:
             object.__setattr__(self, "cpu_count", _get_cpu_count())
 
-        if self.gdal_threads is None:
-            object.__setattr__(self, "gdal_threads", self.cpu_count - 1 if self.cpu_count > 1 else 1)
-
-        print(f"SystemConfig: cpu_count={self.cpu_count}, gdal_threads={self.gdal_threads}")
-_cfg = None
+    @property
+    def gdal_threads(self):
+        return max(self.cpu_count - 1, 1)
 
 
 def init(**kwargs):

@@ -60,15 +60,15 @@ STAGE_LRS = {
     },
 
     5: {
-        "rpn": 1e-5,
-        "roi_heads": 1e-5,
-        "film": 1e-5,
-        "fpn": 1e-5,
-        "layer4": 1e-5,
-        "layer3": 1e-5,
-        "layer2": 1e-5,
-        "layer1": 1e-5,
-        "conv1": 1e-5,
+        "rpn": 1e-6,
+        "roi_heads": 1e-6,
+        "film": 1e-6,
+        "fpn": 1e-6,
+        "layer4": 1e-6,
+        "layer3": 1e-6,
+        "layer2": 0.0,
+        "layer1": 0.0,
+        "conv1": 0.0,
     }
 }
 
@@ -386,3 +386,60 @@ def stage_lr(stage, name, frac, final_scale=0.1):
 def set_stage_progress(optimizer, stage, frac):
     for group in optimizer.param_groups:
         group["lr"] = stage_lr(stage, group["name"], frac)
+
+
+def convnext_param_groups(
+    model,
+    backbone_lr,
+    head_lr,
+    decay=0.9,
+    weight_decay=0.1):
+
+    backbone = model.model.backbone.body
+    layers = [
+        (backbone.stem_0, backbone.stem_1),
+        (backbone.stages_0,),
+        (backbone.stages_1,),
+        (backbone.stages_2,),
+        (backbone.stages_3,),
+    ]
+
+    layer_for_param = {}
+    for layer_index, modules in enumerate(layers):
+        for module in modules:
+            for parameter in module.parameters():
+                layer_for_param[id(parameter)] = layer_index
+
+    groups = {}
+    backbone_ids = {id(parameter) for parameter in backbone.parameters()}
+
+    for name, parameter in backbone.named_parameters():
+        if not parameter.requires_grad:
+            continue
+
+        layer_index = layer_for_param.get(id(parameter))
+        if layer_index is None:
+            raise ValueError(f"Unmapped ConvNeXt encoder parameter: {name}")
+
+        lr = backbone_lr * decay ** (len(layers) - 1 - layer_index)
+        wd = 0.0 if parameter.ndim == 1 or name.endswith(".bias") else weight_decay
+        key = (layer_index, wd)
+        group = groups.setdefault(
+            key,
+            {"params": [], "lr": lr, "weight_decay": wd},
+        )
+        group["params"].append(parameter)
+
+    head_params = [
+        parameter
+        for parameter in model.parameters()
+        if parameter.requires_grad and id(parameter) not in backbone_ids
+    ]
+    if head_params:
+        groups[("heads", weight_decay)] = {
+            "params": head_params,
+            "lr": head_lr,
+            "weight_decay": weight_decay,
+        }
+
+    return list(groups.values())

@@ -6,7 +6,7 @@ import uuid
 from pathlib import Path
 import math
 from collections import Counter, deque
-import sys
+from concurrent.futures import ThreadPoolExecutor
 
 import rasterio as rio
 from pyproj import Transformer
@@ -36,8 +36,25 @@ MAX_TILE_ATTEMPTS = 10
 OVERLAP_SIGMA_MULTIPLIER = 3
 OVERLAP_PX = int(OVERLAP_SIGMA_MULTIPLIER * RR_SIGMA_PX)
 DEFAULT_FEATURES = ("DEM", "DEM_SLOPE", "RR", "LAPLACE")
-
 REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+def prefetch(fn, items, workers=3):
+    """Prefetch items from an iterable using a thread pool. Used in the deployer to prefetch DEM tiles while the previous tile is being processed."""
+    it = iter(items)
+    q = deque()
+    with ThreadPoolExecutor(workers) as ex:
+        for x in it:
+            q.append((x, ex.submit(fn, x)))
+            if len(q) >= workers:
+                break
+        while q:
+            x, f = q.popleft()
+            nxt = next(it, None)
+            if nxt is not None:
+                q.append((nxt, ex.submit(fn, nxt)))
+            yield x, f.result()
+
 
 class WindowedDataSource:
     """Reads and reprojects windows of a raster file."""

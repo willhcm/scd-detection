@@ -41,8 +41,6 @@ def derive_dem_bands(dem, sigma_px=15):
         )
     ).astype(np.float32)
 
-def _prepared_tile_resolution(archive):
-    return float(archive["res"])
 
 def estimate_normalization_stats(
     paths,
@@ -185,8 +183,6 @@ def handle_outliers(image, li, band_indices):
     return image
 
 
-
-# ChatGPT assistance with _make_annulus and dem context functions
 def _make_annulus(mask):
     """Ring around the candidate, sized relative to its equivalent radius.
 

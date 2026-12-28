@@ -45,7 +45,7 @@ class DeployConfig:
     requested_returns: set = None
 
     # memory management
-    temp_root = REPO_ROOT / "temp" # each run uses its own temp_root/<uuid>/ with deploy, predict and DEM folders
+    temp_root: Path = REPO_ROOT / "temp"
 
 _cfg = None
 

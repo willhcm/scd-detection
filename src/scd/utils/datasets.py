@@ -10,10 +10,10 @@ from scipy.ndimage import center_of_mass, label
 from shapely.geometry import Point
 from sklearn.model_selection import train_test_split
 from torch.utils.data import DataLoader, WeightedRandomSampler
+import h5py
 
-from scd.utils.features import estimate_normalization_stats, VETO_BAND_INDEX, VETO_SCALAR_NAMES
+from scd.utils.features import VETO_BAND_INDEX, VETO_SCALAR_NAMES
 from scd.utils.training import collate_fn
-from scd.modelling.maskrcnn import MaskRCNNDataset
 from scd.modelling.veto import VetoDataset
 
 
@@ -51,8 +51,7 @@ class DatasetWrapper:
         self.train_paths = []
         self.val_paths = []
         self.test_paths = []
-        self.normalization_stats = {}
-        self._reset_stats()        
+        self.normalization_stats = {} 
 
     def get_loaders(
         self,
@@ -103,294 +102,6 @@ class DatasetWrapper:
         train_paths, val_paths = train_test_split(paths, test_size=test_size, random_state=self.seed)
         return self._prepare(train_paths, val_paths)
 
-    def generate_dataset(self, test_region=None):
-        """Hold out test_region for validation, or use a random 80/20 split if None. Returns (train, val) datasets."""
-        if test_region is None:
-            return self.generate_random_split()
-
-        train_paths, val_paths = [], []
-        for path in sorted(self.root_dir.glob("*.npz")):
-            if self._tile_meta(path)["region"] == test_region:
-                val_paths.append(path)
-            else:
-                train_paths.append(path)
-
-        self.all_paths = train_paths + val_paths
-        return self._prepare(train_paths, val_paths)
-
-    def _prepare(self, train_paths, val_paths):
-        self.train_paths, self.val_paths = train_paths, val_paths
-        self.test_paths = val_paths
-
-        self._analyze_dataset()
-        self.normalization_stats = estimate_normalization_stats(self.train_paths)
-        return (
-            MaskRCNNDataset(self.train_paths, self.normalization_stats, augment=True),
-            MaskRCNNDataset(self.val_paths, self.normalization_stats, augment=False),
-        )
-
-    # tile level stats
-
-    def plot_distribution(self):
-        """Plot training tile counts by resolution, region and positive/negative."""
-        fig, axs = plt.subplots(1, 3, figsize=(25, 10))
-
-        bin_width = 2.5
-        self.resolution_bins = self._bin_resolution_counts(0, 32.5, bin_width)
-        for lower, counts in self.resolution_bins.items():
-            pos, neg = counts["positive"], counts["negative"]
-            if not pos + neg:
-                continue
-            mid = lower + bin_width / 2
-            axs[0].bar(mid, pos, color="green", width=bin_width)
-            axs[0].bar(mid, neg, bottom=pos, color="red", width=bin_width)
-            axs[0].text(mid, pos + neg / 2, f"{pos / (pos + neg):.2f}", ha="center", va="center")
-        axs[0].set_title("Resolution Distribution")
-        axs[0].set_xlabel("Resolution (m)")
-        axs[0].set_ylabel("Count")
-
-        for region in self.train_geography_distribution:
-            counts = self.geography_positives_distribution.get(region, {})
-            pos, neg = counts.get("positive", 0), counts.get("negative", 0)
-            axs[1].bar(region, pos, color="green")
-            axs[1].bar(region, neg, bottom=pos, color="red")
-        axs[1].set_title("Geography Distribution")
-        axs[1].set_xlabel("Geography")
-        axs[1].set_ylabel("Count")
-
-        axs[2].bar(self.train_positives_distribution.keys(), self.train_positives_distribution.values())
-        axs[2].set_title("Positives Distribution")
-        axs[2].set_xlabel("Positive/Negative")
-        axs[2].set_ylabel("Count")
-
-        plt.show()
-
-    def report_distribution(self):
-        """Print training tile counts and the negatives needed to reach 30% positive."""
-        if not hasattr(self, "resolution_bins"):
-            self.get_required_negative_counts(
-                (0, np.nextafter(max(self.resolutions_positive_distribution), np.inf)),
-                ratio_tolerance=0,
-            )
-
-        print("Region Distribution:")
-        print(self._breakdown_frame(
-            "Region", self.train_geography_distribution, self.geography_positives_distribution))
-
-        print("Resolution Distribution:")
-        print(self._breakdown_frame(
-            "Resolution", self.train_resolution_distribution, self.resolutions_positive_distribution))
-
-        target = 0.3
-        print(f"Target positive/negative ratio: {target:.2f}")
-        for res, counts in self.resolution_bins.items():
-            missing = (1 - target) / target * counts["positive"] - counts["negative"]
-            print(f"resolution {res} needs {missing:.0f} more negative tiles to reach target ratio of {target:.2f}")
-
-    @staticmethod
-    def _breakdown_frame(name, distribution, positives):
-        keys = list(distribution)
-        return pd.DataFrame({
-            name: keys,
-            "Count": [distribution[k] for k in keys],
-            "Positive": [positives.get(k, {}).get("positive", 0) for k in keys],
-            "Negative": [positives.get(k, {}).get("negative", 0) for k in keys],
-        })
-
-    def get_required_negative_counts(
-        self,
-        resolution_range,
-        target_positive_ratio=0.30,
-        ratio_tolerance=0.05,
-        bin_width=2.5,
-    ):
-        """Return the number of extra negative tiles each resolution bin needs.
-
-        Bins within ratio_tolerance of target_positive_ratio, or below it, need none. Generate a split first.
-        """
-        if not 0 < target_positive_ratio < 1:
-            raise ValueError("target_positive_ratio must be between 0 and 1.")
-        if ratio_tolerance < 0:
-            raise ValueError("ratio_tolerance must be non-negative.")
-        if bin_width <= 0:
-            raise ValueError("bin_width must be positive.")
-        if not self.resolutions_positive_distribution:
-            raise RuntimeError(
-                "Dataset distributions are unavailable; generate a dataset split first."
-            )
-
-        if len(resolution_range) != 2:
-            raise ValueError("resolution_range must contain (minimum, maximum).")
-        minimum, maximum = map(float, resolution_range)
-        if minimum > maximum:
-            raise ValueError("resolution_range minimum must not exceed its maximum.")
-
-        bins = self._bin_resolution_counts(minimum, maximum, bin_width)
-
-        required = {}
-        for lower, counts in bins.items():
-            positive = counts["positive"]
-            total = positive + counts["negative"]
-            positive_ratio = positive / total if total else 0.0
-            if total and positive_ratio > target_positive_ratio + ratio_tolerance:
-                target_negative_count = (1 - target_positive_ratio) / target_positive_ratio * positive
-                required[lower] = max(0, int(np.ceil(target_negative_count - counts["negative"])))
-            else:
-                required[lower] = 0
-
-        self.resolution_bins = bins
-        return required
-
-    def _bin_resolution_counts(self, minimum, maximum, bin_width):
-        """Positive/negative tile counts per fixed-width resolution bin, keyed by lower edge."""
-        max_resolution = max([maximum, *self.resolutions_positive_distribution])
-        first_bin = np.floor(minimum / bin_width) * bin_width
-        bin_edges = np.arange(first_bin, max_resolution + bin_width, bin_width)
-        if len(bin_edges) < 2:
-            bin_edges = np.array([first_bin, first_bin + bin_width])
-
-        bins = {}
-        for lower in bin_edges[:-1]:
-            upper = lower + bin_width
-            if upper <= minimum or lower >= maximum:
-                continue
-            counts = {"positive": 0, "negative": 0}
-            for resolution, dist in self.resolutions_positive_distribution.items():
-                if lower <= resolution < upper:
-                    counts["positive"] += dist.get("positive", 0)
-                    counts["negative"] += dist.get("negative", 0)
-            bins[float(lower)] = counts
-        return bins
-
-    def _reset_stats(self):
-        self.train_resolution_distribution = {}
-        self.train_geography_distribution = {}
-        self.train_positives_distribution = {"positive": 0, "negative": 0}
-        self.geography_positives_distribution = {}
-        self.resolutions_positive_distribution = {}
-        self._scan = None
-
-    def _analyze_dataset(self):
-        """Populate tile-level distributions for the current training paths."""
-        self._reset_stats()
-
-        for path in self.train_paths:
-            meta = self._tile_meta(path)
-            resolution, geography = meta["res"], meta["region"]
-            key = "positive" if meta["positive"] == 1 else "negative"
-
-            self.train_resolution_distribution[resolution] = self.train_resolution_distribution.get(resolution, 0) + 1
-            self.train_geography_distribution[geography] = self.train_geography_distribution.get(geography, 0) + 1
-            self.train_positives_distribution[key] += 1
-            self.geography_positives_distribution.setdefault(geography, {"positive": 0, "negative": 0})[key] += 1
-            self.resolutions_positive_distribution.setdefault(resolution, {"positive": 0, "negative": 0})[key] += 1
-
-        self.max_res = max(self.train_resolution_distribution)
-
-    # object level stats
-    def object_table(self):
-        """One row per positive object (connected blob) in the train and val tiles.
-
-        ``diameter_m`` is sqrt(area in px) * resolution, the same measure the
-        training sampler bins on. ``row``/``col`` are the centre of mass in
-        tile pixel coordinates.
-        """
-        return self._scan_tiles()[1].copy()
-
-    def report_object_distribution(self, bin_width=2.5):
-        """Print object counts and sizes per split, region and resolution bin."""
-        tiles, objects = self._scan_tiles()
-        if objects.empty:
-            print("No positive objects found.")
-            return
-
-        tiles = tiles.assign(res_bin=tiles["res"] // bin_width * bin_width)
-        objects = objects.assign(res_bin=objects["res"] // bin_width * bin_width)
-
-        for name, by in (("split", ["split"]), ("region", ["split", "region"]), ("resolution bin", ["split", "res_bin"])):
-            print(f"Objects by {name}:")
-            print(self._object_summary(tiles, objects, by), "\n")
-
-        print("Object diameter (m):")
-        print(objects.groupby("split")["diameter_m"].describe(percentiles=[0.05, 0.25, 0.5, 0.75, 0.95]).round(1))
-
-        mismatched = tiles[tiles["positive"] != (tiles["n_objects"] > 0)]
-        if len(mismatched):
-            print(f"\n{len(mismatched)} tiles have a positive flag that disagrees with their label mask.")
-
-    @staticmethod
-    def _object_summary(tiles, objects, by):
-        out = tiles.groupby(by).agg(
-            tiles=("path", "size"),
-            positive_tiles=("positive", "sum"),
-            objects=("n_objects", "sum"),
-        )
-        out["objects_per_positive_tile"] = out["objects"] / out["positive_tiles"].replace(0, np.nan)
-        out["median_diameter_m"] = objects.groupby(by)["diameter_m"].median()
-        return out.round(2)
-
-    def plot_object_distribution(self):
-        """Plot object diameters, objects per region, and objects per positive tile."""
-        tiles, objects = self._scan_tiles()
-        if objects.empty:
-            print("No positive objects found.")
-            return
-
-        fig, axs = plt.subplots(1, 3, figsize=(25, 8))
-
-        diameters = objects["diameter_m"]
-        edges = np.logspace(np.log10(diameters.min()), np.log10(diameters.max()), 30)
-        for split, group in objects.groupby("split"):
-            axs[0].hist(group["diameter_m"], bins=edges, alpha=0.6, density=True, label=split)
-        axs[0].set_xscale("log")
-        axs[0].set_title("Object Diameter")
-        axs[0].set_xlabel("Diameter (m)")
-        axs[0].set_ylabel("Density")
-        axs[0].legend()
-
-        objects.groupby(["region", "split"]).size().unstack(fill_value=0).plot.bar(ax=axs[1])
-        axs[1].set_title("Objects per Region")
-        axs[1].set_xlabel("Region")
-        axs[1].set_ylabel("Count")
-
-        positive = tiles[tiles["n_objects"] > 0]
-        edges = np.arange(1, positive["n_objects"].max() + 2) - 0.5
-        for split, group in positive.groupby("split"):
-            axs[2].hist(group["n_objects"], bins=edges, alpha=0.6, density=True, label=split)
-        axs[2].set_title("Objects per Positive Tile")
-        axs[2].set_xlabel("Objects")
-        axs[2].set_ylabel("Density")
-        axs[2].legend()
-
-        plt.show()
-
-    def _scan_tiles(self):
-        """Read every train/val tile once and cache a tile table and an object table."""
-        if self._scan is not None:
-            return self._scan
-
-        tile_rows, object_rows = [], []
-        for split, paths in (("train", self.train_paths), ("val", self.val_paths)):
-            for path in paths:
-                with np.load(path, allow_pickle=True) as tile:
-                    labels = tile["labels"]
-                    res = tile["res"].item()
-                    region = tile["region"].item()
-                    positive = bool(tile["positive"].item())
-
-                areas, centres = label_objects(labels)
-                tile_rows.append((split, str(path), region, res, positive, len(areas)))
-                for area, (row, col) in zip(areas, centres):
-                    object_rows.append((split, str(path), region, res, area, np.sqrt(area) * res, row, col))
-
-        self._scan = (
-            pd.DataFrame(tile_rows, columns=["split", "path", "region", "res", "positive", "n_objects"]),
-            pd.DataFrame(object_rows, columns=["split", "path", "region", "res", "area_px", "diameter_m", "row", "col"]),
-        )
-        return self._scan
-
-    # sampling and tile metadata
-
     def _diameter_weighted_sampler(self, paths, alpha=0.5, neg_frac=0.7):
         """Sample tiles by the inverse frequency of their largest object's diameter.
 
@@ -435,7 +146,32 @@ class DatasetWrapper:
         return [(minx + (c + 0.5) * xres, maxy - (r + 0.5) * yres) for r, c in centres]
 
     def create_hdf5_dataset(self, output_path):
-        raise NotImplementedError("HDF5 dataset creation is not implemented yet.")
+        paths = sorted(self.root_dir.glob("*.npz"))
+
+        for path in paths:
+            with np.load(path, allow_pickle=True) as tile:
+                if tile["labels"].ndim:
+                    blank = np.zeros_like(tile["labels"])
+                    break
+
+        with h5py.File(output_path, "w") as f:
+            for i, path in enumerate(paths):
+                with np.load(path, allow_pickle=True) as tile:
+                    for key in tile.files:
+                        value = tile[key]
+                        if key == "labels" and not value.ndim:
+                            value = blank
+
+                        dtype = value.dtype
+                        if dtype.kind in "OU":
+                            value = str(value.item())
+                            dtype = h5py.string_dtype()
+
+                        shape = np.shape(value)
+                        if key not in f:
+                            f.create_dataset(key, (len(paths), *shape), dtype,
+                                             chunks=(1, *shape), compression="lzf")
+                        f[key][i] = value
 
     def create_shapefile(self, output_path):
         """Export depression centres from every positive tile for inspection in a GIS."""
@@ -521,10 +257,23 @@ class VetoDatasetWrapper():
             return tile["region"].item()
 
     def create_hdf5_dataset(self, output_path):
-        raise NotImplementedError("HDF5 dataset creation is not implemented yet.")
+        paths = sorted(self.root.glob("*.npz"))
 
+        with h5py.File(output_path, "w") as f:
+            for i, path in enumerate(paths):
+                with np.load(path, allow_pickle=True) as sample:
+                    for key in sample.files:
+                        value = sample[key]
+                        dtype = value.dtype
+                        if dtype.kind in "OU":
+                            value = str(value.item())
+                            dtype = h5py.string_dtype()
 
-        
+                        shape = np.shape(value)
+                        if key not in f:
+                            f.create_dataset(key, (len(paths), *shape), dtype,
+                                             chunks=(1, *shape), compression="lzf")
+                        f[key][i] = value
 
     def _estimate_normalisation_stats(self, n_samples_per_tile=5000, seed=42):
         """Median and IQR of each band and scalar from the training candidates, plus the list of regions."""

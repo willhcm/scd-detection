@@ -23,9 +23,8 @@ from affine import Affine
 from scd.modelling.veto import Vetoer
 import scd.inference.config as config
 from scd.inference.wrapper import ModelWrapper
-from scd.utils.utils import WindowedDataSource, OVERLAP_SIGMA_MULTIPLIER
+from scd.utils.utils import WindowedDataSource, OVERLAP_SIGMA_MULTIPLIER, prefetch
 from scd.inference.postprocess import PostProcessor
-import scd.inference.optimisation as opt
 import scd.inference.system as system
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
