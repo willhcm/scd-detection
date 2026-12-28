@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 import boto3
 from botocore import UNSIGNED
 from botocore.config import Config
-from osgeo import gdal
+from osgeo import gdal # pyright: ignore[reportMissingImports]
 from pyproj import CRS, Transformer
 
 gdal.UseExceptions()

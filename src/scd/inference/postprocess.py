@@ -14,7 +14,7 @@ from scd.utils.utils import build_veto_data, VETO_BAND_INDEX, WindowedDataSource
 from scd.utils.features import build_veto_data, VETO_BAND_INDEX, VETO_SCALAR_NAMES, handle_outliers
 
 _BANDS_TO_LOAD = ["DEM", "SLOPE", "RR", "LAPLACE"]
-REPO_ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
 class Object:
     def __init__(self, object):

@@ -1,6 +1,6 @@
 from dataclasses import dataclass, replace
 from pathlib import Path
-REPO_ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
 @dataclass(frozen=True)
 class DeployConfig:

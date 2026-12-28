@@ -27,7 +27,7 @@ from scd.inference.postprocess import PostProcessor
 import scd.inference.optimisation as opt
 import scd.inference.system as system
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 TILE_ORDER = ['DEM', 'DEM_SLOPE', 'RR','LAPLACE']
 
 logging.basicConfig(

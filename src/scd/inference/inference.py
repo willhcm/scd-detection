@@ -1,10 +1,8 @@
 import os
-import json
 from pathlib import Path
 import subprocess
 from dataclasses import replace
 
-import torch
 import rasterio as rio 
 
 import scd.inference.system as system
