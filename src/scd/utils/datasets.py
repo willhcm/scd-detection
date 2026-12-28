@@ -60,7 +60,7 @@ class DatasetWrapper:
         batch_size,
         random_train=False,
         test_size=0.2,
-        num_workers=0,
+        num_workers=12,
         pin_memory=False):
 
         """Build the training and validation loaders.
@@ -483,7 +483,7 @@ class VetoDatasetWrapper():
         self.seed = 42
         self.normalization_stats = {}
 
-    def get_loaders(self, random_train=True, folded_out_region=None, batch_size=16):
+    def get_loaders(self, random_train=True, folded_out_region=None, batch_size=16, num_workers=12):
         """Build loaders from a random 80/20 split, or hold out folded_out_region if random_train is False."""
         
         all_paths = list(self.root.glob('*.npz'))
@@ -509,8 +509,8 @@ class VetoDatasetWrapper():
         train_set, val_set = VetoDataset(self.train_paths, self.normalization_stats, augment=True), VetoDataset(self.val_paths, self.normalization_stats, augment=False)
 
 
-        loader_args = dict(batch_size=batch_size, num_workers=4, prefetch_factor=4,
-                           persistent_workers=True, pin_memory=True)
+        loader_args = dict(batch_size=batch_size, num_workers=num_workers, prefetch_factor=2 if num_workers > 0 else None,
+                           persistent_workers=num_workers > 0, pin_memory=True)
         train_loader = DataLoader(train_set, shuffle=True, **loader_args)
         val_loader = DataLoader(val_set, shuffle=False, **loader_args)
         return train_loader, val_loader

@@ -1,6 +1,6 @@
 # scd-detection
 
-Finds subcircular depressions (SCDs) in digital elevation models (DEMs) and saves them as a shapefile.
+Finds subcircular depressions (SCDs) in digital elevation models (DEMs) and saves them as a shapefile. 
 
 ## Setup
 
@@ -14,8 +14,8 @@ pip install -e .
 
 You also need two trained models, which are not included in this repository:
 
-- a **detector**, which finds possible SCDs
-- a **veto model**, which removes likely false positives (optional)
+- a **proposal model**, which finds possible SCDs
+- a **decoupled veto model**, which removes likely false positives (optional).
 
 ## Run
 

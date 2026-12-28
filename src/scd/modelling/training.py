@@ -178,10 +178,9 @@ class Trainer():
         epochs=120,
         batch_size=8,
         out_path=None,
-        run=None,
         random_train=False,
         test_size=0.2,
-        num_workers=4,
+        num_workers=12,
         backbone_lr=1e-4,
         head_lr=1e-3):
 
@@ -437,7 +436,7 @@ class Trainer():
 
         return results, best_state 
 
-    def LORO_CV(self, regions, out_path, epochs=120, batch_size=8, num_workers=4, run=None):
+    def LORO_CV(self, regions, out_path, epochs=120, batch_size=8, num_workers=12):
         """Leave-one-region-out: run train_fold once per region.
 
         Each fold is saved to out_path/fold_<region>, with all results in LORO_CV_results.npz.
@@ -452,8 +451,7 @@ class Trainer():
                 out_path=fold_out_path,
                 epochs=epochs,
                 batch_size=batch_size,
-                num_workers=num_workers,
-                run=run)
+                num_workers=num_workers)
 
         np.savez_compressed(out_path / "LORO_CV_results.npz", **results)
         
@@ -465,9 +463,8 @@ class Trainer():
         batch_size=8,
         exclude_region=None,
         test_size=0.2,
-        num_workers=4,
-        run=None
-    ):
+        num_workers=12):
+
         """Train on one random split, saving to out_path/random_split. exclude_region is left out of both sets."""
         fold_out_path = out_path / "random_split"
         fold_out_path.mkdir(parents=True, exist_ok=True)
@@ -479,9 +476,7 @@ class Trainer():
             out_path=fold_out_path,
             random_train=True,
             test_size=test_size,
-            num_workers=num_workers,
-            run=run
-        )
+            num_workers=num_workers)
 
         np.savez_compressed(fold_out_path / "random_split_results.npz", **results)
 
@@ -519,7 +514,7 @@ class VetoTrainer():
         if torch.cuda.is_available():
             torch.cuda.manual_seed_all(seed)
 
-    def train(self, folded_out_region, epochs, batch_size, out_path, veto_threshold=0.5, resume=None):
+    def train(self, folded_out_region, epochs, batch_size, out_path, veto_threshold=0.5, resume=None, num_workers=12):
         """Train the veto classifier and save the model with the best average precision.
 
         folded_out_region: region held out for validation, or None for a random 80/20 split.
@@ -530,7 +525,7 @@ class VetoTrainer():
         """
 
         random_train = folded_out_region is None
-        train_loader, val_loader = self.dset.get_loaders(random_train=random_train, folded_out_region=folded_out_region, batch_size=batch_size)
+        train_loader, val_loader = self.dset.get_loaders(random_train=random_train, folded_out_region=folded_out_region, batch_size=batch_size, num_workers=num_workers)
         if len(train_loader) == 0 or len(val_loader) == 0:
             raise RuntimeError("Veto training requires non-empty train and validation loaders.")
         if epochs < 1:

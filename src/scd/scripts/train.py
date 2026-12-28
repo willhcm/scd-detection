@@ -19,7 +19,7 @@ def main(
     random_split=False,
     device="cuda" if torch.cuda.is_available() else "cpu", 
     test_size=0.2,
-    workers=4,
+    workers=12,
     staged=False,
     image_size=800,
     seed=42,):
@@ -73,8 +73,7 @@ def main(
             epochs=epochs,
             batch_size=batch_size,
             out_path=out_path,
-            num_workers=workers,
-            run=run)
+            num_workers=workers)
 
 
 if __name__ == "__main__":
@@ -83,7 +82,7 @@ if __name__ == "__main__":
     parser.add_argument("--folded_out_regions", nargs="+", default=[], help="Regions to hold out. Required unless --random_split, where the first one is excluded entirely.")
     parser.add_argument("--epochs", type=int, default=120, help="Maximum number of training epochs.")
     parser.add_argument("--batch_size", type=int, default=8, help="Tiles per batch.")
-    parser.add_argument("--workers", type=int, default=4, help="DataLoader worker processes.")
+    parser.add_argument("--workers", type=int, default=12, help="DataLoader worker processes.")
     parser.add_argument("--run", type=str, required=True, help="Run name. Outputs go to results/training/<run>.")
     parser.add_argument("--seed", type=int, default=42, help="Random seed.")
     parser.add_argument("--image_size", type=int, default=800, help="Detector input size in pixels. 800 keeps tiles at native size.")

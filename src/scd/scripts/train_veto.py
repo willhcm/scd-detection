@@ -17,6 +17,7 @@ def parse_args():
     parser.add_argument("--folded_out_regions", nargs="+", default=None, help="Regions to hold out, one model each. Omit for a random 80/20 split.")
     parser.add_argument("--epochs", type=int, default=50, help="Maximum number of training epochs.")
     parser.add_argument("--batch_size", type=int, default=8, help="Candidates per batch.")
+    parser.add_argument("--workers", type=int, default=12, help="DataLoader worker processes.")
     parser.add_argument("--run", type=str, required=True, help="Run name. Outputs go to results/training/<run>.")
     parser.add_argument("--encoder", type=str, required=True, help="ViT encoder state dict from pretrain_vit.py.")
     parser.add_argument("--resume", type=str, default=None, help="Vetoer_checkpoint.pt to continue from. --epochs is the total, not the number to add.")
@@ -24,6 +25,9 @@ def parse_args():
     return parser.parse_args()
 
 def validate_args(args):
+    if args.workers < 0:
+        raise ValueError("--workers must be non-negative.")
+
     root = Path(args.root)
     if not root.exists():
         raise ValueError(f"Root directory {root} does not exist.")
@@ -46,7 +50,7 @@ def main():
         out_dir.mkdir(parents=True, exist_ok=True)
 
         trainer = VetoTrainer(args.root, device, args.encoder)
-        trainer.train(region, args.epochs, args.batch_size, out_dir, resume=args.resume)
+        trainer.train(region, args.epochs, args.batch_size, out_dir, resume=args.resume, num_workers=args.workers)
 
 if __name__ == "__main__":
     main()
