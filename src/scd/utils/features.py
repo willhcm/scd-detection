@@ -3,6 +3,7 @@ from scipy.ndimage import gaussian_filter, laplace, sobel
 import pyproj
 from scipy.ndimage import distance_transform_edt
 from skimage.measure import perimeter
+from scd.modelling.pretraining import _prepared_tile_resolution
 
 VETO_SCALAR_NAMES = (
     "candidate_mean_slope",
