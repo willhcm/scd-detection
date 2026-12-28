@@ -1,15 +1,6 @@
-data/
-tiles/
-urls/
-models/
 .vscode/
 .DS_Store
 results/
-requests/
-legacy/
-code/notebooks/
-analyser/
 tests/
-code/temp/
 notebooks/
 

@@ -410,4 +410,3 @@ def _utm_epsg(src_crs, bounds):
 
     zone = int((lon + 180) / 6) + 1
     return (32600 if lat >= 0 else 32700) + zone
-

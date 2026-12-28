@@ -131,42 +131,24 @@ class MaskRCNN(nn.Module):
         self,
         num_classes=2,
         staged=False,
-        backbone_name="resnet50",
-        upgrade_heads=False,
         image_size=800):
 
         super().__init__()
 
-        if backbone_name not in {"resnet50", "convnextv2_tiny"}:
-            raise ValueError(f"Unsupported Mask R-CNN backbone: {backbone_name}")
-        if image_size < 1:
-            raise ValueError("image_size must be positive")
-
         # changed proposal thresholds 
-        weights = "DEFAULT" if backbone_name == "resnet50" else None
-        self.model = maskrcnn_resnet50_fpn(
-            weights=weights,
-            weights_backbone="DEFAULT" if staged else None)
+        self.model = maskrcnn_resnet50_fpn()
         
         self.model.transform.min_size = (image_size,)
         self.model.transform.max_size = image_size
 
         self.in_channels = 4
-        self.backbone_name = backbone_name
         loss_weights = {'loss_classifier': 2.0, 'loss_box_reg': 1.0, 'loss_mask': 1.0, 'loss_objectness': 1.5, 'loss_rpn_box_reg': 1.0}
 
         self.staged = staged
  
-        if backbone_name == "convnextv2_tiny":
-            self.model.backbone = FiLMBackbone(
-                ConvNeXtV2FPN(in_channels=self.in_channels))
-            if upgrade_heads:
-                self._upgrade_heads()
-            else:
-                self._load_coco_heads()
-        else:
-            self._replace_input_conv(self.in_channels)
-            self.model.backbone = FiLMBackbone(self.model.backbone)
+        self.model.backbone = FiLMBackbone(
+            ConvNeXtV2FPN(in_channels=self.in_channels))
+        self._load_coco_heads()
 
         self.model.transform.image_mean = [0.0] * self.in_channels
         self.model.transform.image_std = [1.0] * self.in_channels
@@ -182,23 +164,6 @@ class MaskRCNN(nn.Module):
             prefix = name + "."
             getattr(self.model, name).load_state_dict(
                 {k.removeprefix(prefix): v for k, v in state.items() if k.startswith(prefix)})
-
-    def _upgrade_heads(self):
-        gn = partial(nn.GroupNorm, 32)
-        rpn = self.model.rpn
-        num_anchors = rpn.head.cls_logits.out_channels
-
-        # two convs in the RPN head instead of one
-        rpn.head = RPNHead(256, num_anchors, conv_depth=2)
-
-        # four conv+norm layers, then one fc, in the box head
-        self.model.roi_heads.box_head = FastRCNNConvFCHead(
-            (256, 7, 7), [256] * 4, [1024], norm_layer=gn
-        )
-
-        # normalised mask head
-        self.model.roi_heads.mask_head = MaskRCNNHeads(256, [256] * 4, 1, norm_layer=gn)
-        
 
     def backbone_stage_modules(self):
         body = self.model.backbone.body
@@ -242,29 +207,6 @@ class MaskRCNN(nn.Module):
         for name in names:
             for m in layers[name]:
                 m.requires_grad_(True)
-
-    def _replace_input_conv(self, in_channels):
-        """
-        Replaces the first convolutional layer of the backbone to accept a different number of input channels."""
-        old_conv = self.model.backbone.body.conv1
-
-        new_conv = nn.Conv2d(
-            in_channels,
-            old_conv.out_channels,
-            kernel_size=old_conv.kernel_size,
-            stride=old_conv.stride,
-            padding=old_conv.padding,
-            bias=False)
-
-        with torch.no_grad():
-            if in_channels == 3:
-                new_conv.weight.copy_(old_conv.weight)
-            else:
-                # Average RGB filters, then repeat for all input channels.
-                mean_weight = old_conv.weight.mean(dim=1, keepdim=True)
-                new_conv.weight.copy_(mean_weight.repeat(1, in_channels, 1, 1))
-
-        self.model.backbone.body.conv1 = new_conv
  
     def _replace_heads(self, num_classes):
         """

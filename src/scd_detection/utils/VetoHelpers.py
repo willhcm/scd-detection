@@ -64,8 +64,8 @@ def build_veto_data(
     context_width_m,
     candidate_diameter_m,
     candidate,
-    candidate_mask,
-):
+    candidate_mask):
+    
     """Band images, scalar features and mask for one candidate.
 
     Returns None if either DEM crop has no finite pixels.

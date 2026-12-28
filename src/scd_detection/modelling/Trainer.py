@@ -309,7 +309,7 @@ class Trainer():
         mask_ap50s = []
         froc = pr = None
         bbox_ious = []
-        patience = epochs if model.staged else 30
+        patience = epochs if model.staged else 50
         bad_epochs = 0
         best_ap = -1.0
         best_state = None
