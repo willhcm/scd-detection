@@ -12,9 +12,10 @@ from sklearn.model_selection import train_test_split
 from torch.utils.data import DataLoader, WeightedRandomSampler
 import h5py
 
-from scd.utils.features import VETO_BAND_INDEX, VETO_SCALAR_NAMES
+from scd.utils.features import VETO_BAND_INDEX, VETO_SCALAR_NAMES, estimate_normalization_stats
 from scd.utils.training import collate_fn
 from scd.modelling.veto import VetoDataset
+from scd.modelling.maskrcnn import MaskRCNNDataset
 
 
 def label_objects(labels, centres=True):
@@ -101,6 +102,16 @@ class DatasetWrapper:
         self.all_paths = paths
         train_paths, val_paths = train_test_split(paths, test_size=test_size, random_state=self.seed)
         return self._prepare(train_paths, val_paths)
+    
+    def _prepare(self, train_paths, val_paths):
+        self.train_paths, self.val_paths = train_paths, val_paths
+        self.test_paths = val_paths
+
+        self.normalization_stats = estimate_normalization_stats(self.train_paths)
+        return (
+            MaskRCNNDataset(self.train_paths, self.normalization_stats, augment=True),
+            MaskRCNNDataset(self.val_paths, self.normalization_stats, augment=False),
+        )
 
     def _diameter_weighted_sampler(self, paths, alpha=0.5, neg_frac=0.7):
         """Sample tiles by the inverse frequency of their largest object's diameter.
