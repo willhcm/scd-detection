@@ -12,15 +12,5 @@ dependencies = [
     "matplotlib", "seaborn", "scienceplots",
     "torch", "torchvision", "torchinfo", "timm>=1.0.30,<2.0",
     "opencv-python-headless", "optuna",
-    "tqdm", "requests", "joblib", "numba", "networkx", "segmentation_models_pytorch", "boto3"
+    "tqdm", "requests", "joblib", "numba", "networkx", "segmentation_models_pytorch", "boto3", "pytest", "h5py",
 ]
-
-[project.optional-dependencies]
-test = ["pytest"]
-
-[tool.setuptools.packages.find]
-where = ["src"]
-include = ["scd*"]
-
-[tool.pytest.ini_options]
-testpaths = ["src/tests"]
