@@ -7,9 +7,11 @@ import geopandas as gpd
 import argparse
 
 PATTERN = r"[A-Z]{2}\d{2}[a-z]{2}"
+REPO_ROOT = Path(__file__).resolve().parents[3]
+INDEX_PATH = REPO_ROOT / "datastore" / "index.gpkg" # tile footprints, with a TILE_NAME column
 ROOT = 'https://environment.data.gov.uk/tiles/collections/survey/lidar_composite_dtm/2022/1/'
 
-def get_urls_from_list(request):
+def get_urls_from_list(request, request_name):
 
     out_dir = Path.cwd() / "urls"
     out_dir.mkdir(exist_ok=True)
@@ -17,7 +19,6 @@ def get_urls_from_list(request):
     with open(request) as f:
         lines = f.readlines()
 
-    request_name = Path(request).stem
     out_path = out_dir / f'{request_name}_urls.txt'
     with open(out_path, 'w') as out:
         for line in lines:
@@ -52,17 +53,16 @@ def get_urls_from_bounds(bounds, request_name):
     out_dir = Path.cwd() / "urls"
     out_dir.mkdir(exist_ok=True)
 
-    index = gpd.read_file('../../../datastore/index.gpkg')
+    index = gpd.read_file(INDEX_PATH)
     requested_bounds = gpd.read_file(bounds)
 
     index = index.to_crs(requested_bounds.crs)
 
-    matches = gpd.sjoin(requested_bounds, index, predicate='intersects')
+    matches = gpd.sjoin(index[['TILE_NAME', 'geometry']], requested_bounds[['geometry']], predicate='intersects')
 
     out_path = out_dir / f'{request_name}_urls.txt'
     with open(out_path, 'w') as out:
-        for tile in matches:
-            name = tile['TILE_NAME']
+        for name in sorted(matches['TILE_NAME'].unique()): # a tile can match several shapes
             url = _get_tile_url(name)
             out.write(f'{url}\n')
 

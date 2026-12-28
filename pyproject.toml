@@ -14,3 +14,13 @@ dependencies = [
     "opencv-python-headless", "optuna",
     "tqdm", "requests", "joblib", "numba", "networkx", "segmentation_models_pytorch", "boto3"
 ]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["scd*"]
+
+[tool.pytest.ini_options]
+testpaths = ["src/tests"]

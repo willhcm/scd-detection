@@ -1,7 +1,6 @@
 .vscode/
 .DS_Store
 results/
-tests/
 notebooks/
 *.egg-info/
 build/

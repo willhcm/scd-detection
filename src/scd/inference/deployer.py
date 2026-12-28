@@ -476,7 +476,8 @@ class Deployer:
     def save_geotiff(array, transform, crs, path, band=4096):
         """Write a 2D array to a float32 GeoTIFF in strips of `band` rows, with NaN as nodata."""
         h, w = array.shape
-        with rio.open(path, "w", driver="GTiff", height=h, width=w, count=1, dtype="float32", crs=crs, transform=transform, nodata=np.nan, tiled=True, compress="deflate", BIGTIFF="IF_SAFER") as dst:
+        with rio.open(path, "w", driver="GTiff", height=h, width=w, count=1, dtype="float32", crs=crs, 
+                      transform=transform, nodata=np.nan, tiled=True, compress="deflate", BIGTIFF="IF_SAFER") as dst:
             for r0 in range(0, h, band):
                 chunk = np.asarray(array[r0:r0 + band], dtype=np.float32)
                 dst.write(chunk, 1, window=Window(0, r0, w, chunk.shape[0]))
