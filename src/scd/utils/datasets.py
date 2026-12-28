@@ -7,8 +7,9 @@ the analogous preparation with :class:`VetoDataset` for candidate samples
 generated from detector predictions. The resulting loaders are consumed by
 ``Trainer`` and ``VetoTrainer`` respectively.
 """
-import sys
+
 from pathlib import Path
+
 import geopandas as gpd
 import matplotlib.pyplot as plt
 import numpy as np
@@ -18,13 +19,10 @@ from shapely.geometry import Point
 from sklearn.model_selection import train_test_split
 from torch.utils.data import DataLoader, WeightedRandomSampler
 
-CODE_DIR = Path("../../code").resolve()
-sys.path.insert(0, str(CODE_DIR))
-
 from scd.utils.features import estimate_normalization_stats, VETO_BAND_INDEX, VETO_SCALAR_NAMES
 from scd.utils.training import collate_fn
-from scd.modelling.MaskRCNN import MaskRCNNDataset
-from scd.modelling.Veto import VetoDataset
+from scd.modelling.maskrcnn import MaskRCNNDataset
+from scd.modelling.veto import VetoDataset
 
 
 def label_objects(labels, centres=True):

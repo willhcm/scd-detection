@@ -24,7 +24,7 @@ import torch.nn as nn
 import numpy as np
 
 from scd.modelling.maskrcnn import MaskRCNN
-from scd.modelling.Veto import Vetoer
+from scd.modelling.veto import Vetoer
 from scd.utils.datasets import DatasetWrapper, VetoDatasetWrapper
 from scd.utils.training import FP_GRID, RECALL_GRID, evaluate_maskrcnn_metrics, build_staged_optimizer, apply_training_stage, set_stage_progress, val_loss
 

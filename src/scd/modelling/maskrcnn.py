@@ -15,7 +15,7 @@ from torchvision.models.detection.mask_rcnn import MaskRCNNPredictor
 from torchvision.ops.feature_pyramid_network import FeaturePyramidNetwork, LastLevelMaxPool
 from torchvision.models.detection import MaskRCNN_ResNet50_FPN_Weights
 
-from scd.modelling.MAE import create_convnextv2_encoder
+from scd.modelling.mae import create_convnextv2_encoder
 from scd.utils.features import handle_outliers
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent

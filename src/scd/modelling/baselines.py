@@ -1,5 +1,3 @@
-import sys
-from pathlib import Path
 import math
 
 import torch
@@ -15,8 +13,7 @@ from tqdm import tqdm
 
 from scd.modelling.maskrcnn import MaskRCNN
 from scd.utils.datasets import DatasetWrapper
-from scd.utils.training import (FP_GRID, RECALL_GRID, build_staged_optimizer,
-                                       evaluate_maskrcnn_metrics, val_loss)
+from scd.utils.training import FP_GRID, RECALL_GRID, build_staged_optimizer, evaluate_maskrcnn_metrics, val_loss
 
 BASELINE_STAGED_LRS = {
     1: {

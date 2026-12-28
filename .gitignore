@@ -4,3 +4,4 @@ results/
 tests/
 notebooks/
 *.egg-info/
+build/

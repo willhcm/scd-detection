@@ -22,7 +22,7 @@ from scd.modelling.veto import Vetoer
 import scd.inference.config as config
 from scd.inference.wrapper import ModelWrapper
 from scd.utils.utils import WindowedDataSource
-from scd.utils.DatasetCollation import OVERLAP_SIGMA_MULTIPLIER
+from scd.utils.datasets import OVERLAP_SIGMA_MULTIPLIER
 from scd.inference.postprocess import PostProcessor
 import scd.inference.optimisation as opt
 import scd.inference.system as system
