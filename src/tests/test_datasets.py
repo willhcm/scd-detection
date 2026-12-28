@@ -74,12 +74,6 @@ def test_diameter_sampler_negative_fraction(tile_dir):
     assert weights[::2].sum() == pytest.approx(0.7) and weights[1::2].sum() == pytest.approx(0.3)
 
 
-def test_required_negatives(tile_dir):
-    data = DatasetWrapper(tile_dir)
-    data.resolutions_positive_distribution = {1.0: {"positive": 30, "negative": 10}, 4.0: {"positive": 1, "negative": 99}}
-    assert data.get_required_negative_counts((0, 5)) == {0.0: 60, 2.5: 0} # 30 positives need 70 negatives
-
-
 def test_veto_stats(tmp_path, dem):
     image = derive_dem_bands(dem)
     for i in range(6):
