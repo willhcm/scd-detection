@@ -10,10 +10,10 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 
 def main(
     root,
+    run,
     folded_out_regions=None,
     epochs=120,
     batch_size=8,
-    run=None,
     pretrained_encoder=None,
     LORO_CV=False,
     random_split=False,
@@ -54,8 +54,7 @@ def main(
             out_path,
             epochs=epochs,
             batch_size=batch_size,
-            num_workers=workers,
-            run=run)
+            num_workers=workers,)
 
     elif random_split:
         trainer.random_split(
@@ -64,8 +63,7 @@ def main(
             batch_size=batch_size,
             exclude_region=folded_out_regions[0] if folded_out_regions else None,
             test_size=test_size,
-            num_workers=workers,
-            run=run)
+            num_workers=workers)
 
     else:
         trainer.train_fold(
