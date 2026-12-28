@@ -2,7 +2,6 @@ name: scd_env
 
 channels:
   - conda-forge
-  - pytorch
 
 dependencies:
   - python=3.11
@@ -13,7 +12,6 @@ dependencies:
   - scikit-image
   - geopandas
   - rasterio
-  - gdal
   - shapely
   - pyproj
   - pysheds
@@ -21,6 +19,8 @@ dependencies:
   - seaborn
   - tqdm
   - requests
+  - torchinfo
+  - h5py
   - joblib
   - numba
   - networkx
@@ -32,3 +32,4 @@ dependencies:
       - scienceplots
       - opencv-python-headless
       - optuna
+      - -e .
