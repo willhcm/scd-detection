@@ -214,6 +214,9 @@ def main(args):
             storage=args.storage,
         )
 
+    with open(out_path / "best_params.json", "w") as f:
+        json.dump({"params": best_params, "metrics": best_results}, f, indent=2, default=float)
+
     print('Best hyperparameters found:')
     for k, v in best_params.items():
         print(f"  {k} = {v}")
@@ -226,7 +229,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Tune SCD model thresholds on DEM data.")
     parser.add_argument("--dem_path", type=Path, default=REPO_ROOT / "tiles", help="DEM raster. Ignored with --areas_config.")
     parser.add_argument("--model_state_path", type=Path, default=REPO_ROOT / "models" / "maskrcnn.pt", help="Detector checkpoint, relative to the repository root.")
-    parser.add_argument("--run_name", type=str, required=True, help="Run name. Creates results/<run_name>, which must not exist.")
+    parser.add_argument("--run_name", type=str, required=True, help="Run name. The best thresholds go to results/<run_name>/best_params.json. The folder must not exist.")
     parser.add_argument("--veto_model_state_path", type=Path, required=False, help="Veto checkpoint, relative to the repository root. Required unless --no_veto or --areas_config.")
     parser.add_argument("--device", type=str, default=_CONFIG_FIELDS["device"].default, help="Device to run on, e.g. 'cuda' or 'cpu'.")
     parser.add_argument("--resolutions", type=float, nargs='+', default=[1.0], help="Resolutions in metres to run at.")

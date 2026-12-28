@@ -13,6 +13,7 @@ dependencies:
   - scikit-image
   - geopandas
   - rasterio
+  - gdal
   - shapely
   - pyproj
   - pysheds

@@ -32,6 +32,9 @@ def main(
     See the command-line help for the other options.
     """
 
+    if run is None:
+        raise ValueError("run is required.")
+
     folded_out_regions = [] if folded_out_regions is None else folded_out_regions
     trainer = Trainer(
         root,
@@ -81,7 +84,7 @@ if __name__ == "__main__":
     parser.add_argument("--epochs", type=int, default=120, help="Maximum number of training epochs.")
     parser.add_argument("--batch_size", type=int, default=8, help="Tiles per batch.")
     parser.add_argument("--workers", type=int, default=4, help="DataLoader worker processes.")
-    parser.add_argument("--run", type=str, default=None, help="Run name (required). Outputs go to results/training/<run>.")
+    parser.add_argument("--run", type=str, required=True, help="Run name. Outputs go to results/training/<run>.")
     parser.add_argument("--seed", type=int, default=42, help="Random seed.")
     parser.add_argument("--image_size", type=int, default=800, help="Detector input size in pixels. 800 keeps tiles at native size.")
     parser.add_argument("--pretrained_encoder", type=str, default=None, help="ConvNeXt V2 encoder state dict from pretrain_mae.py.")
