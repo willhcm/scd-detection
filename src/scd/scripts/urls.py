@@ -80,8 +80,8 @@ def main(request, request_name):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
 
-    parser.add_argument("--request", required=True)
-    parser.add_argument("--request_name", required=True)
+    parser.add_argument("--request", required=True, help="Tile list (.txt or .csv) or area of interest (.geojson or .gpkg).")
+    parser.add_argument("--request_name", required=True, help="Name for the output file, urls/<name>_urls.txt.")
 
     args = parser.parse_args()
 

@@ -18,7 +18,7 @@ STAGE_LRS = {
         "rpn": 1e-3,
         "roi_heads":1e-3,
         "film": 1e-3,
-        "fpn": 0.0,
+        "fpn": 1e-3,
         "layer4": 0.0,
         "layer3": 0.0,
         "layer2": 0.0,
@@ -29,7 +29,7 @@ STAGE_LRS = {
         "rpn": 5e-4,
         "roi_heads": 5e-4,
         "film": 5e-4,
-        "fpn": 1e-4,
+        "fpn": 5e-4,
         "layer4": 0.0,
         "layer3": 0.0,
         "layer2": 0.0,
@@ -40,7 +40,7 @@ STAGE_LRS = {
         "rpn": 1e-4,
         "roi_heads": 1e-4,
         "film": 1e-4,
-        "fpn": 1e-5,
+        "fpn": 1e-4,
         "layer4": 1e-4,
         "layer3": 0.0,
         "layer2": 0.0,
@@ -51,7 +51,7 @@ STAGE_LRS = {
         "rpn": 1e-5,
         "roi_heads": 1e-5,
         "film": 1e-5,
-        "fpn": 1e-6,
+        "fpn": 1e-5,
         "layer4": 1e-5,
         "layer3": 1e-5,
         "layer2": 0.0,
@@ -63,7 +63,7 @@ STAGE_LRS = {
         "rpn": 1e-5,
         "roi_heads": 1e-5,
         "film": 1e-5,
-        "fpn": 1e-6,
+        "fpn": 1e-5,
         "layer4": 1e-5,
         "layer3": 1e-5,
         "layer2": 1e-5,
@@ -73,9 +73,7 @@ STAGE_LRS = {
 }
 
 def collate_fn(batch):
-    """
-    Custom collate function for PyTorch DataLoader to handle batches of data with varying sizes.
-    Mask R-CNN instance segmentation requires a custom collate function to properly handle the variable number of instances per image."""
+    """Keep images and targets as tuples, since each tile has a different number of instances."""
     return tuple(zip(*batch))
 
 def object_f1_from_boxes(pred_boxes, gt_boxes, iou_thresh=0.5):
@@ -230,10 +228,7 @@ def evaluate_maskrcnn_metrics(model, val_loader, device, mask_thresh=0.5, score_
         "pr_precision": pr}
 
 def build_staged_optimizer(model, weight_decay=1e-4):
-    """
-    Builds an AdamW optimizer with different learning rates for different parts of the Mask R-CNN model.
-    This allows for staged training where different components of the model can be fine-tuned at different learning rates.
-    """
+    """AdamW with one named parameter group per model part, so each can have its own learning rate."""
     stage_modules = model.backbone_stage_modules()
     return torch.optim.AdamW(
         [
@@ -307,9 +302,7 @@ def build_staged_optimizer(model, weight_decay=1e-4):
     )
 
 def apply_training_stage(model, optimizer, stage):
-    """
-    Applies a specific training stage to the Mask R-CNN model.
-    """
+    """Freeze layers and set learning rates for a training stage (1-5)."""
     model.set_training_stage(stage)
 
     lrs = STAGE_LRS[stage]

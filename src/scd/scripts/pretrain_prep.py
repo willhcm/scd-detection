@@ -21,7 +21,7 @@ from tqdm import tqdm
 
 from scd.utils.features import derive_dem_bands
 
-PAD = 48
+PAD = 60 # 4 * sigma (15), the full reach of the RR gaussian
 MIN_TILES_PER_SCALE = 5
 NATIVE_SHARE = 0.5
 SCALE_TILT = -0.5
@@ -263,19 +263,18 @@ def prepare_dataset(input_dir, output_dir, tile_size, stride_frac, sigma_px,
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--input_dir", required=True)
-    ap.add_argument("--output_dir", required=True)
-    ap.add_argument("--tile_size", type=int, default=800)
-    ap.add_argument("--stride_frac", type=float, default=1.0)
-    ap.add_argument("--sigma_px", type=int, default=12)
-    ap.add_argument("--val_frac", type=float, default=0.2)
-    ap.add_argument("--scales", type=float, nargs="+",
-                    default=[0.25, 0.5, 1.0, 2.0])
-    ap.add_argument("--min_res", type=float, default=0.75)
-    ap.add_argument("--max_res", type=float, default=30)
-    ap.add_argument("--workers", type=int, default=8)
-    ap.add_argument("--use_threads", action="store_true")
-    ap.add_argument("--max_zero", type=float, default=0.25)
+    ap.add_argument("--input_dir", required=True, help="Directory of DEM .tif files.")
+    ap.add_argument("--output_dir", required=True, help="Output directory for train/, val/ and regions.gpkg.")
+    ap.add_argument("--tile_size", type=int, default=800, help="Tile size in pixels.")
+    ap.add_argument("--stride_frac", type=float, default=1.0, help="Stride as a fraction of tile size.")
+    ap.add_argument("--sigma_px", type=int, default=15, help="Gaussian sigma in pixels for residual relief.")
+    ap.add_argument("--val_frac", type=float, default=0.2, help="Fraction of each raster's width used for validation.")
+    ap.add_argument("--scales", type=float, nargs="+", default=[0.25, 0.5, 1.0, 2.0], help="Multiples of native resolution to sample.")
+    ap.add_argument("--min_res", type=float, default=0.75, help="Minimum tile resolution in metres.")
+    ap.add_argument("--max_res", type=float, default=30, help="Maximum tile resolution in metres.")
+    ap.add_argument("--workers", type=int, default=8, help="Parallel workers.")
+    ap.add_argument("--use_threads", action="store_true", help="Use threads instead of processes.")
+    ap.add_argument("--max_zero", type=float, default=0.25, help="Maximum fraction of zero-valued pixels per tile.")
     args = ap.parse_args()
     prepare_dataset(**vars(args))
 

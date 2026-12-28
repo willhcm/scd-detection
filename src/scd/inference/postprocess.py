@@ -10,11 +10,11 @@ from rasterio.enums import Resampling
 from rasterio.transform import from_bounds
 
 import scd.inference.config as config
-from scd.utils.utils import build_veto_data, VETO_BAND_INDEX, WindowedDataSource
+from scd.utils.utils import WindowedDataSource
 from scd.utils.features import build_veto_data, VETO_BAND_INDEX, VETO_SCALAR_NAMES, handle_outliers
 
 _BANDS_TO_LOAD = ["DEM", "SLOPE", "RR", "LAPLACE"]
-REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+REPO_ROOT = Path(__file__).resolve().parents[3]
 
 class Object:
     def __init__(self, object):
@@ -44,19 +44,14 @@ class Object:
         }
 
 class PostProcessor:
-    """
-    A class to handle post-processing of predictions, including vetoing false positives.
-    Parameters (device, DEM path, thresholds, context sizes...) come from config.DeployConfig.
+    """Filters merged predictions with the veto classifier. Settings come from config.DeployConfig.
 
-    Parameters
-    ----------
-    model: torch.nn.Module
-        Trained Veto classifier.
-    norm_stats: dict
-        Normalization statistics for the veto data.
+    model: trained Vetoer.
+    norm_stats: normalisation stats from the veto checkpoint.
+    dem_dir: folder for the temporary reprojected DEM. Defaults to a new temp/<uuid>/DEM.
     """
 
-    def __init__(self, model, norm_stats=None, cfg=None):
+    def __init__(self, model, norm_stats=None, cfg=None, dem_dir=None):
 
         cfg = cfg or config.get()
         self.cfg = cfg
@@ -69,7 +64,7 @@ class PostProcessor:
 
         # data origins
         self.dem_path = cfg.dem_path
-        self.dem_source = WindowedDataSource.from_tiff_utm(self.dem_path, type="DEM", resolution=cfg.native_res)
+        self.dem_source = WindowedDataSource.from_tiff_utm(self.dem_path, type="DEM", resolution=cfg.native_res, dem_dir=dem_dir)
 
         # hyperparameters
         self.context_tile_size = cfg.veto_context_tile_size
@@ -83,10 +78,7 @@ class PostProcessor:
     @staticmethod
     def _object_mask_for_bounds(obj, source_transform, bounds, output_size):
 
-        """
-        Map the pixels belonging to an object into a new
-        output grid covering `bounds`.
-        """
+        """Rasterise an object's pixels onto an output_size grid covering `bounds`."""
 
         output_transform = from_bounds(*bounds, output_size, output_size)
 
@@ -133,9 +125,8 @@ class PostProcessor:
 
         # Candidate diameter in metres.
         prediction_pixel_res = abs(float(transform.a))
-        diameter_m = float(
-            obj.equivalent_diameter_area * prediction_pixel_res
-        )
+        min_row, min_col, max_row, max_col = obj.bbox
+        diameter_m = float(max(obj.equivalent_diameter_area, max_row - min_row, max_col - min_col) * prediction_pixel_res)
 
         # Match VetoDatasetMaker.
         context_width_m = float(np.clip(
@@ -328,9 +319,7 @@ class PostProcessor:
         return out
 
     def predict(self, results):
-        """
-        Apply the veto classifier to the merged predictions.
-        """
+        """Remove objects scoring below veto_threshold. Objects that can't be assessed are kept."""
 
         labeled = results["predictions"]
         transform = results["transform"]
@@ -370,11 +359,11 @@ class PostProcessor:
             if not batch_objs:
                 return
 
-            local_tensor = torch.from_numpy(
+            context_tensor = torch.from_numpy(
                 np.stack(batch_context, axis=0)
             ).to(self.device, dtype=torch.float32)
 
-            broad_tensor = torch.from_numpy(
+            candidate_tensor = torch.from_numpy(
                 np.stack(batch_candidate, axis=0)
             ).to(self.device, dtype=torch.float32)
 
@@ -388,9 +377,9 @@ class PostProcessor:
 
             with torch.inference_mode():
                 logits, _ = self.model(
-                    local_tensor,
+                    candidate_tensor,
                     mask_tensor,
-                    broad_tensor,
+                    context_tensor,
                     scalar_tensor,
                 )
 
@@ -477,7 +466,6 @@ class PostProcessor:
         del objects
         gc.collect()
 
-        requested_returns = self.cfg.requested_returns
         rejected_ids = np.asarray(rejected_ids, dtype=np.int64)
 
         # look up table (lut) to map old labels to new labels, with rejected objects mapped to 0
@@ -485,10 +473,5 @@ class PostProcessor:
         lut[rejected_ids] = 0
 
         out = {"predictions": self._apply_lut(lut, labeled), "transform": transform, "crs": crs, "features": features}
-
-        if 'rejected' in requested_returns:
-            lut = np.zeros_like(lut)
-            lut[rejected_ids] = rejected_ids
-            out['rejected'] = self._apply_lut(lut, labeled)
 
         return out

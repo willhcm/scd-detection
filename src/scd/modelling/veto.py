@@ -7,7 +7,7 @@ import numpy as np
 from torch.utils.data import Dataset
 
 from scd.utils.features import handle_outliers, VETO_SCALAR_NAMES, VETO_BAND_INDEX
-from modelling.vit import ViTEncoder
+from scd.modelling.vit import ViTEncoder
 
 _BANDS_TO_LOAD = ['DEM', 'SLOPE', 'RR', 'LAPLACE']
 
@@ -63,9 +63,13 @@ class ScalarFiLM(nn.Module):
         return x + alpha * self.body(h)
 
 class Vetoer(nn.Module):
-    """Screens out false positives from Mask R-CNN predictions."""
+    """Scores detector candidates as real or false positives.
 
-    def __init__(self, n_regions, n_scalars=len(VETO_SCALAR_NAMES), dropout=0.4, pretrained_encoder=None):
+    A shared ViT encodes the candidate and context crops. Scalars and the candidate mask condition the candidate features.
+    Returns (logits, region logits). The region head is adversarial and only used in training.
+    """
+
+    def __init__(self, n_regions, n_scalars=len(VETO_SCALAR_NAMES), pretrained_encoder=None):
         super().__init__()
         self.encoder = ViTEncoder(in_channels=4)
         dim = self.encoder.embed_dim
@@ -100,9 +104,7 @@ class Vetoer(nn.Module):
 
 # AI assistance in handling shapes and channels for VetoDataset
 class VetoDataset(Dataset):
-    """
-    A PyTorch Dataset class for loading and preprocessing data for the Veto classifier.
-    Each item in the dataset consists of local RGB data, DEM context, scalar features and a binary label"""
+    """Loads candidate .npz files as (context, candidate, candidate_mask, scalars, label, region). Label 1 is retain, 0 is reject."""
 
     def __init__(
         self,
@@ -120,9 +122,7 @@ class VetoDataset(Dataset):
         return len(self.paths)
     
     def _augment(self, context, candidate, scalars, candidate_mask, sigma=0.5):
-        """
-        Apply identical spatial transformations to DEM, Slope and Mask Channels. Add small guassian noise to scalars.
-        """
+        """Apply the same random flips and rotation to both crops and the mask, and add small Gaussian noise to the scalars."""
 
         context = context.copy()
         candidate = candidate.copy()

@@ -14,8 +14,8 @@ import scd.inference.config as config
 from scd.inference.inference import SCDModel
 
 # set by their own arguments (or read from the DEM), so no override flag
-NOT_OVERRIDABLE = {"dem_path", "resolutions", "device", "nodata", "to_veto"}
-REPO_ROOT = Path(__file__).resolve().parent.parent
+NOT_OVERRIDABLE = {"dem_path", "resolutions", "device", "nodata", "to_veto", "requested_returns"}
+REPO_ROOT = Path(__file__).resolve().parents[3]
 RESULTS_DIR = REPO_ROOT / "results"
 
 
@@ -27,53 +27,20 @@ def main(
     device="cuda",
     resolutions=None,
     no_veto=False,
-    return_all=False,
-    return_raw=False,
-    return_provisional=False,
     return_unvetoed=False,
     **config_overrides):
 
-    """Run SCD inference from parsed command-line arguments.
+    """Run SCD inference and save the outputs to results/<run_name>.
 
-    Parameters
-    ----------
-    dem_path : pathlib.Path, optional
-        Path to the DEM raster or directory of DEM tiles.
-    model_state_path : pathlib.Path, optional
-        Path to the Mask R-CNN checkpoint.
-    run_name : str
-        Name of the output directory under ``results``.
-    veto_model_state_path : pathlib.Path, optional
-        Path to the veto classifier checkpoint.
-    device : str, optional
-        Inference device, such as ``"cuda"`` or ``"cpu"``.
-    resolutions : list of float, optional
-        Resolutions at which to run inference.
-    no_veto : bool, optional
-        Disable veto classification.
-    return_all, return_raw, return_provisional,
-    return_unvetoed : bool, optional
-        Select additional intermediate outputs.
-    **config_overrides
-        Overrides for fields in :class:`deployment.config.DeployConfig`.
+    dem_path: DEM raster or directory of .tif tiles.
+    model_state_path: detector checkpoint. Relative paths are resolved from the repository root.
+    run_name: output directory name. Must not already exist.
+    veto_model_state_path: veto checkpoint, required unless no_veto is True.
+    resolutions: resolutions in metres. Defaults to [1.0].
+    return_unvetoed: also save the merged map from before the veto.
+    config_overrides: overrides for DeployConfig fields. Unknown names are ignored.
 
-    Returns
-    -------
-    dict
-        In-memory prediction results selected by the ``--return_*`` flags.
-        The final predictions and requested intermediate arrays are also
-        saved under ``results/<run_name>``: predictions are written as the
-        ESRI Shapefile ``predictions.shp``, array outputs as NumPy ``.npy``
-        files, and rejected predictions as the GeoTIFF ``rejected.tif``.
-        Run metadata is appended to ``covered_bounds.txt`` in the same
-        directory.
-
-    Raises
-    ------
-    FileExistsError
-        If ``results/<run_name>`` already exists.
-    FileNotFoundError
-        If the requested DEM path does not exist.
+    Returns the results dict from SCDModel.predict.
     """
     if run_name is None:
         raise ValueError("run_name is required.")
@@ -86,21 +53,9 @@ def main(
     resolutions = [1.0] if resolutions is None else resolutions
     names = {f.name for f in fields(DeployConfig)} - NOT_OVERRIDABLE
     overrides = {k: v for k, v in config_overrides.items() if k in names}
-    requested_flags = {
-        "return_all": return_all,
-        "return_raw": return_raw,
-        "return_provisional": return_provisional,
-        "return_unvetoed": return_unvetoed}
-
-    requested_returns = {
-        k.split("_")[1]: True
-        for k, value in requested_flags.items()
-        if value}
-
-    requested_returns["predictions"] = True
-    requested_returns['transform'] = True
-    requested_returns['crs'] = True
-    requested_returns = set(k for k, v in requested_returns.items() if v)
+    requested_returns = {"predictions", "transform", "crs"}
+    if return_unvetoed:
+        requested_returns.add("unvetoed")
 
     out_path = RESULTS_DIR / run_name
     if out_path.exists():
@@ -147,13 +102,13 @@ def main(
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Deploy SCD model on DEM data.")
-    parser.add_argument("--dem_path", type=Path, default=REPO_ROOT / "tiles")
-    parser.add_argument("--model_state_path", type=Path, default=REPO_ROOT / "models" / "maskrcnn.pt")
-    parser.add_argument("--run_name", type=str, required=True, help="Name of the run.")
-    parser.add_argument("--veto_model_state_path", type=Path, required=False, help="Path to the veto model state dictionary.")
-    parser.add_argument("--device", type=str, default="cuda", help="Device to run the model on (e.g., 'cuda' or 'cpu').")
-    parser.add_argument("--resolutions", type=float, nargs='+', default=[1.0], help="List of resolutions to process.")
-    parser.add_argument("--no_veto", action="store_true", help="dont veto")
+    parser.add_argument("--dem_path", type=Path, default=REPO_ROOT / "tiles", help="DEM raster or directory of .tif tiles.")
+    parser.add_argument("--model_state_path", type=Path, default=REPO_ROOT / "models" / "maskrcnn.pt", help="Detector checkpoint, relative to the repository root.")
+    parser.add_argument("--run_name", type=str, required=True, help="Run name. Outputs go to results/<run_name>, which must not exist.")
+    parser.add_argument("--veto_model_state_path", type=Path, required=False, help="Veto checkpoint, relative to the repository root. Required unless --no_veto.")
+    parser.add_argument("--device", type=str, default="cuda", help="Device to run on, e.g. 'cuda' or 'cpu'.")
+    parser.add_argument("--resolutions", type=float, nargs='+', default=[1.0], help="Resolutions in metres to run at.")
+    parser.add_argument("--no_veto", action="store_true", help="Skip the veto classifier.")
 
     # one flag per DeployConfig field; only flags actually passed end up in args
     cfg_args = parser.add_argument_group("config overrides")
@@ -168,10 +123,6 @@ if __name__ == "__main__":
             cfg_args.add_argument(flag, type=f.type, default=argparse.SUPPRESS, help=help_text)
 
     request_arggs = parser.add_argument_group("requested outputs")
-    request_arggs.add_argument("--return_all", action="store_true")
-    request_arggs.add_argument("--return_raw", action="store_true")
-    request_arggs.add_argument("--return_provisional", action="store_true")
-    request_arggs.add_argument("--return_provisional_objects", action="store_true")
-    request_arggs.add_argument("--return_unvetoed", action="store_true")
+    request_arggs.add_argument("--return_unvetoed", action="store_true", help="Also save the merged probability map from before the veto, as unvetoed.npy and unvetoed.tif.")
 
     main(**vars(parser.parse_args()))

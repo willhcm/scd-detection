@@ -82,19 +82,7 @@ class Tuner():
             })
 
     def _run_area(self, area, params):
-        """Run inference on a single test area with the given hyperparameters.
-        
-        Parameters
-        ----------
-        area : dict
-            A dictionary containing the SCDModel and labels for a test area.
-        params : dict
-            Hyperparameters to set for the SCDModel before running inference.
-        Returns
-        -------
-        geopandas.GeoDataFrame
-            The results of the inference as a GeoDataFrame.
-        """
+        """Run inference on one test area with the given DeployConfig overrides. Returns a GeoDataFrame."""
         with self._config_lock:
             area["model"].set_params(**params)
             deployer = area["model"].deployer
@@ -113,10 +101,9 @@ class Tuner():
         return predictions[0] if len(predictions) == 1 else predictions
 
     def _evaluate_area(self, preds, area):
-        """Return a dict of object precision, recall and F1, followed by
-        scene-wide pixel IoU, precision, recall, F1 and accuracy. Pixel metrics are
-        computed on valid DEM pixels after rasterizing the prediction and
-        label polygons onto the DEM grid.
+        """Return object precision, recall and F1, plus pixel IoU, precision, recall, F1 and accuracy.
+
+        Objects match when their bounding boxes have IoU > 0.5. Pixel metrics use valid DEM pixels only.
         """
 
         matched, unmatched, FN = [], [], []
@@ -295,12 +282,10 @@ class Tuner():
         study_name=None,
         storage=None):
 
-        """Tune parameter candidates or continuous ranges with Bayesian optimization.
+        """Maximise mean pixel IoU with Optuna's TPE sampler.
 
-        A sequence value is treated as a categorical candidate list for
-        backwards compatibility. A mapping can define a continuous or integer
-        range, for example ``{"type": "float", "low": 0.2, "high": 0.8}``.
-        Float ranges may also specify ``step`` or ``log``.
+        Each param_space value is a list of candidates or a range such as {'type': 'float', 'low': 0.2, 'high': 0.8}.
+        Ranges can also set 'step' or 'log', but not both. Returns (best params, metrics).
         """
         if n_trials < 1:
             raise ValueError("n_trials must be at least 1.")

@@ -48,20 +48,10 @@ def estimate_normalization_stats(
     paths,
     n_pixels_per_tile=10000,
     seed=42):
-    """
-    Estimate training-set normalization statistics.
+    """Median and IQR of each band, plus the maximum resolution, from up to 1000 training tiles.
 
-    Each training tile contributes approximately the same number
-    of randomly sampled valid pixels.
-
-    DEM is centred independently per tile using its median.
-    Slope is transformed using a fourth-root transform.
-    Outliers are clipped to the 0.5th and 99.5th percentiles.
-
-    Returns:
-        dict containing median/IQR and sample counts for:
-            DEM, SLOPE, LAPLACE, RR
-        Also includes maximum tile resolution.
+    DEM is centred on each tile's median and slope is fourth-rooted.
+    Values are clipped to the 1st and 99th percentiles.
     """
 
     if not paths:
@@ -165,13 +155,7 @@ def estimate_normalization_stats(
     return stats
 
 def handle_outliers(image, li, band_indices):
-    """
-    Handle outliers in the DEM, Slope, RR, and Laplace bands
-    by clipping to the 0.5th and 99.5th percentiles.
-
-    Non-finite values are replaced with the median of the
-    respective band.
-    """
+    """Fill non-finite pixels with the band median and clip each band to its 1st and 99th percentiles. Edits image in place."""
     for band in ['DEM', 'SLOPE', 'RR', 'LAPLACE']:
 
         if band == 'SLOPE':

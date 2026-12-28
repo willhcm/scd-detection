@@ -19,15 +19,13 @@ def main():
     p = argparse.ArgumentParser(
         description="Fetch Copernicus 30 m DEM tiles by UTM zone"
     )
-    p.add_argument("--zones", required=True, help="e.g. 38-44 or 38,40,42")
-    p.add_argument("--lat", nargs=2, type=int, required=True,
-                   metavar=("MIN_LAT", "MAX_LAT"))
-    p.add_argument("--tiles", required=True, help="tile directory")
-    p.add_argument("--buffer", type=float, default=0.25)
-    p.add_argument("--workers", type=int, default=8)
-    p.add_argument("--warp", metavar="OUT_DIR",
-                   help="also write one UTM raster per zone")
-    p.add_argument("--res", type=float, default=30)
+    p.add_argument("--zones", required=True, help="UTM zones, e.g. 38-44 or 38,40,42.")
+    p.add_argument("--lat", nargs=2, type=int, required=True, metavar=("MIN_LAT", "MAX_LAT"), help="Latitude range. Must not cross the equator.")
+    p.add_argument("--tiles", required=True, help="Directory to download tiles into.")
+    p.add_argument("--buffer", type=float, default=0.25, help="Buffer around each warped zone, in degrees.")
+    p.add_argument("--workers", type=int, default=8, help="Parallel downloads.")
+    p.add_argument("--warp", metavar="OUT_DIR", help="Also write one UTM raster per zone to this directory.")
+    p.add_argument("--res", type=float, default=30, help="Warped resolution in metres.")
     args = p.parse_args()
 
     zones = parse_zones(args.zones)

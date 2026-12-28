@@ -13,7 +13,7 @@ from scd.utils.features import estimate_normalization_stats, handle_outliers
 from scd.modelling.maskrcnn import MaskRCNNDataset
 
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+REPO_ROOT = Path(__file__).resolve().parents[3]
 LAYERS = ["DEM", "DEM_SLOPE", "RR", "LAPLACE"]
 PAD = 60 # 4 * sigma (15) for gaussian smoothing of RR
 

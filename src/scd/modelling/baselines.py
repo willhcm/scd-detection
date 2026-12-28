@@ -85,7 +85,7 @@ METRICS = {"val_precisions": "object_precision", "val_recalls": "object_recall",
 class MaskRCNNBaseline(nn.Module):
     backbone_name = "resnet50"
     set_training_stage = MaskRCNN.set_training_stage
-    backbone_stage_modules = MaskRCNN.backbone_stage_modules
+    
 
     def __init__(self, num_classes=2, staged=True, in_channels=4, image_size=800):
         super().__init__()
@@ -108,10 +108,12 @@ class MaskRCNNBaseline(nn.Module):
 
         print(f'Initialised with weights {"from ImageNet" if staged else "randomly"} and {in_channels} input channels.')
 
+    def backbone_stage_modules(self):
+        body = self.model.backbone.body
+        return {"conv1": (body.conv1,), "layer1": (body.layer1,), "layer2": (body.layer2,), "layer3": (body.layer3,), "layer4": (body.layer4,)}
+
     def _replace_heads(self, num_classes):
-        """
-        Replaces the classification and mask heads of the model to predict a different number of classes.
-        """
+        """Replace the box and mask heads to predict num_classes."""
         box_in_features = self.model.roi_heads.box_predictor.cls_score.in_features
         self.model.roi_heads.box_predictor = FastRCNNPredictor(box_in_features, num_classes)
  
@@ -121,8 +123,7 @@ class MaskRCNNBaseline(nn.Module):
             mask_in_features, mask_hidden_layers, num_classes)
 
     def _replace_input_conv(self, in_channels):
-        """
-        Replaces the first convolutional layer of the backbone to accept a different number of input channels."""
+        """Replace the first conv to accept in_channels, using the mean of the RGB filters."""
         old_conv = self.model.backbone.body.conv1
 
         new_conv = nn.Conv2d(
@@ -208,7 +209,7 @@ class BaselineTrainer:
         np.random.seed(42)
 
     def _set_stage(self, optimizer, t, epochs):
-        """t is the fractional epoch."""
+        """Set learning rates and frozen layers. t is the fractional epoch."""
         stage = max(s for s, start in STAGE_STARTS.items() if t >= start)
         start, end = STAGE_STARTS[stage], STAGE_STARTS.get(stage + 1, epochs)
         cos = 0.5 * (1 + math.cos(math.pi * (t - start) / (end - start)))

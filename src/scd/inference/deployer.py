@@ -8,6 +8,8 @@ import logging
 import pandas as pd
 import numpy as np 
 import torch 
+import rasterio as rio
+from rasterio.windows import Window
 from rasterio.warp import reproject 
 from rasterio.enums import Resampling 
 from scipy.ndimage import sobel, gaussian_filter, laplace
@@ -21,13 +23,12 @@ from affine import Affine
 from scd.modelling.veto import Vetoer
 import scd.inference.config as config
 from scd.inference.wrapper import ModelWrapper
-from scd.utils.utils import WindowedDataSource
-from scd.utils.datasets import OVERLAP_SIGMA_MULTIPLIER
+from scd.utils.utils import WindowedDataSource, OVERLAP_SIGMA_MULTIPLIER
 from scd.inference.postprocess import PostProcessor
 import scd.inference.optimisation as opt
 import scd.inference.system as system
 
-REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+REPO_ROOT = Path(__file__).resolve().parents[3]
 TILE_ORDER = ['DEM', 'DEM_SLOPE', 'RR','LAPLACE']
 
 logging.basicConfig(
@@ -38,20 +39,12 @@ logging.basicConfig(
 log = logging.getLogger(__name__)
 
 class Deployer:
-    """
-    Deployer class for running inference on a DEM using a Mask R-CNN model and a Veto classifier.
-    Handles loading the DEM, running predictions at multiple resolutions, merging the predictions,
-    and applying the Veto classifier to filter out false positives.
+    """Runs detection at each resolution, merges the results, applies the optional veto and exports polygons.
 
-    All run parameters (paths, resolutions, thresholds, tile sizes...) live in config.DeployConfig,
-    so config.init(...) must be called before constructing this.
+    Settings come from config.DeployConfig, so call config.init(...) first.
 
-    Parameters
-    ----------
-    model_state_dict: dict
-        Checkpoint of the trained Mask R-CNN model, containing 'model_state_dict' and 'norm_stats'.
-    veto_model_dict: dict or None
-        State dictionary of the trained Veto classifier model. Only needed if cfg.to_veto is True.
+    model_state_dict: detector checkpoint with 'model_state_dict' and 'norm_stats'.
+    veto_model_dict: veto checkpoint with 'state' and 'norm_stats'. Only used if cfg.to_veto is True.
     """
 
     def __init__(self, model_state_dict, veto_model_dict):
@@ -61,50 +54,42 @@ class Deployer:
         self.base_res = None
         log.info(f"Initializing Deployer")
 
+        # all temporary files for this run live in temp/<run_id>, so simultaneous runs can't touch each other's
+        self.run_id = uuid.uuid4().hex
+        self.run_dir = self.cfg.temp_root / self.run_id
+        self.deploy_dir = self.run_dir / "deploy"
+        self.predict_dir = self.run_dir / "predict"
+        self.dem_dir = self.run_dir / "DEM"
+        for path in [self.deploy_dir, self.predict_dir, self.dem_dir]:
+            path.mkdir(parents=True, exist_ok=True)
+
         self.norm_stats = model_state_dict['norm_stats'] # Normilisation stats for the Mask R-CNN model, used for normalizing input DEM tiles before prediction. 
-        # normalisation stats are calculated in the training script from the training set (see modelling/Trainer.py and loaders/DatasetTools.py).
+        # normalisation stats are calculated in the training script from the training set (see modelling/training.py and utils/features.py).
 
         self.model = ModelWrapper(
             model_state_dict['model_state_dict'],
             self.cfg.score_threshold,
             self.cfg.mask_threshold,
-            model_state_dict.get("backbone_name", "resnet50"),
-            upgrade_heads=model_state_dict.get("upgrade_heads", False),
-            encode_resolution=self.cfg.encode_resolution,
             model_type=model_state_dict.get("model_type"))
 
         self.veto_model = None
         if self.cfg.to_veto:
-            self.veto_model = Vetoer(n_regions=1)
-            self.veto_model.load_state_dict(veto_model_dict['state'])
             self.veto_norm_stats = veto_model_dict['norm_stats'] 
+            self.veto_model = Vetoer(n_regions=len(self.veto_norm_stats['regions'])) 
+            self.veto_model.load_state_dict(veto_model_dict['state'])
             self.veto_model.to(self.cfg.device)
             self.veto_model.eval()
-            self.postprocessor = PostProcessor(self.veto_model, self.veto_norm_stats, cfg=self.cfg)
-
-        self.run_id = uuid.uuid4().hex
-        self.scratch_root = self.cfg.scratch_root
-        self.scratch_dir = self.cfg.deployer_scratch / self.run_id
-        self.scratch_dir.mkdir(parents=True, exist_ok=True)
-
-        for path in [self.cfg.merged_path, self.cfg.labels_path]:
-            Path(path).parent.mkdir(parents=True, exist_ok=True)
-
-        for path in [self.cfg.deployer_scratch, self.cfg.predictor_scratch]:
-            Path(path).mkdir(parents=True, exist_ok=True)
-
+            self.postprocessor = PostProcessor(self.veto_model, self.veto_norm_stats, cfg=self.cfg, dem_dir=self.dem_dir)
 
     def predict(self):
-        """
-        Predicts the probability maps for each resolution in cfg.resolutions using the Mask R-CNN model. Calls ResPredictor for each resolution and returns a dictionary of predictions.
-        """
+        """Run the detector at each cfg.resolutions. Returns {res: {prob, transform, crs, memmap_path}}."""
 
         self.model.model.eval()
         self.model.model.to(self.cfg.device)
         preds = {}
 
         resolutions = list(self.cfg.resolutions)
-        load = lambda r: WindowedDataSource.from_tiff_utm(self.cfg.dem_path, resolution=r)
+        load = lambda r: WindowedDataSource.from_tiff_utm(self.cfg.dem_path, resolution=r, dem_dir=self.dem_dir)
 
         preds = {}
         with ThreadPoolExecutor(1) as ex:
@@ -114,7 +99,7 @@ class Deployer:
                 if i + 1 < len(resolutions):
                     pending = ex.submit(load, resolutions[i + 1])
                 predictor = ResPredictor(res, self.model, self.norm_stats,
-                                        cfg=self.cfg, run_id=self.run_id, dem_source=src)
+                                        cfg=self.cfg, scratch_dir=self.predict_dir, dem_source=src)
                 prob_map, transform, crs, memmap_path = predictor.predict()
                 preds[res] = {"prob": prob_map, "transform": transform,
                             "crs": crs, "memmap_path": memmap_path}
@@ -217,15 +202,13 @@ class Deployer:
         return scores
     
     def weighted_vote(self, preds):
-        """
-        Object-aware weighted voting.
+        """Merge the per-resolution maps, one object at a time.
 
-        1. Generate a provisional merged map.
-        2. Label candidate objects and estimate their sizes.
-        3. Reproject predictions in bands and apply object-specific weights.
+        1. Take the max probability across resolutions and threshold it into objects.
+        2. Weight each resolution by how well it suits the object's size.
+        3. Keep objects whose best weighted score reaches cfg.keep_threshold.
 
-        Assumes larger resolution values represent coarser predictions.
-        Object size is measured in base-grid pixels.
+        The finest resolution is the output grid. Returns object labels, transform, crs and obj_score.
         """
 
         cfg = self.cfg
@@ -245,8 +228,8 @@ class Deployer:
         # the sizes are used for object-size-aware weighting of the predictions from each resolution, which are then merged to produce the final merged map.
         # an object size is measured in base-grid pixels, and the weighting is based on the resolution interval that an object of that size was trained to be seen at (see cfg.object_fraction, cfg.size_sigma).
         log.info("Calculating provisional merged map")
-        merged = self.max_prob(preds, base_res, transform, crs, (h, w), self.cfg.merged_path)
-        labels_path = self.cfg.labels_path
+        merged = self.max_prob(preds, base_res, transform, crs, (h, w), self.deploy_dir / "merged.npy")
+        labels_path = self.deploy_dir / "labels.npy"
 
         log.info("Starting weighted voting across resolutions")
         # Threshold the provisional map to identify candidate objects.
@@ -274,8 +257,8 @@ class Deployer:
             raise ValueError("Resolution values must be positive.")
         log_res = np.log(resolutions)
 
-        # interval of resolutions an object of this size was trained to be seen at ([0.1, 0.35] object fractions)
-        lo = np.log(sizes / (0.35 * cfg.tile_size))[:, None]
+        # interval of resolutions an object of this size was trained to be seen at ([0.1, 0.2] object fractions)
+        lo = np.log(sizes / (0.20 * cfg.tile_size))[:, None]
         hi = np.log(sizes / (0.10 * cfg.tile_size))[:, None]
 
         off = np.maximum(lo - log_res[None, :], 0) + np.maximum(log_res[None, :] - hi, 0) # offset of each resolution from the interval for each object
@@ -286,14 +269,10 @@ class Deployer:
         stats = self.object_scores(preds, labels, n_objects, base_res, transform, crs)
 
         # no longer need dictionary of predictions from each resolution (was of form {res: {prob, transform, crs, memmap_path}}), so delete to free memory and storage
-        if "raw" not in cfg.requested_returns:
-            paths = []
-            for res, items in preds.items():
-                paths.append(items["memmap_path"])
-                items['prob'] = None
-            del base
-            for f in paths:
-                Path(f).unlink(missing_ok=True)
+        del base
+        for items in preds.values():
+            items['prob'] = None
+            Path(items["memmap_path"]).unlink(missing_ok=True)
 
         # compute the weighted max probability for each object across resolutions, then threshold to keep or reject
         log.info("Calculating weighted max probability for each object across resolutions")
@@ -327,8 +306,7 @@ class Deployer:
 
     @staticmethod
     def _nearest_band(prob, src_tf, band_tf, nrows, w):
-        """
-        """
+        """Nearest-neighbour lookup of a coarser north-up grid onto one band of the base grid."""
         # nearest lookup of a coarser north-up grid onto one band of the base grid
         xs = band_tf.c + (np.arange(w) + 0.5) * band_tf.a
         ys = band_tf.f + (np.arange(nrows) + 0.5) * band_tf.e
@@ -392,22 +370,10 @@ class Deployer:
         return self.postprocessor.predict(results)
 
     def sweep(self):
-        """
-        Runs the full inference pipeline: predicts probability maps at multiple resolutions, merges them, and applies the Veto classifier if enabled.
+        """Run the full pipeline: predict, merge, then veto if cfg.to_veto.
 
-        Returns
-        -------
-        dict with keys:
-            predictions: np.ndarray
-                Merged probability map (Veto-cleaned if cfg.to_veto).
-            transform: affine.Affine
-            crs: rasterio.crs.CRS
-
-        If cfg.to_veto is True, also:
-            rejected: np.ndarray
-                Rejected predictions by the Veto classifier.
-            veto_probability_map: np.ndarray
-                Probability map from the Veto classifier.
+        Returns the results named in cfg.requested_returns, plus obj_score and, after a veto, features.
+        'predictions' is an integer label array (0 = background), not a probability map.
         """
 
         log.info("Starting inference sweep")
@@ -418,17 +384,13 @@ class Deployer:
 
         results = self.weighted_vote(predictions)
 
-        if 'raw' not in requested_returns:
-            del predictions
-            scratch_dir = self.scratch_root / 'predict' / self.run_id
-            if scratch_dir.exists():
-                shutil.rmtree(scratch_dir)
+        del predictions
+        if self.predict_dir.exists():
+            shutil.rmtree(self.predict_dir)
 
         if 'unvetoed' not in requested_returns:
             results.pop('unvetoed', None)
-            scratch_dir = self.cfg.merged_path
-            if scratch_dir.exists():
-                scratch_dir.unlink()
+            (self.deploy_dir / "merged.npy").unlink(missing_ok=True)
 
         if self.cfg.to_veto:
             print("Applying Veto classifier to merged predictions...", flush=True)
@@ -437,13 +399,9 @@ class Deployer:
                 "predictions": veto_results['predictions'],
                 "transform": veto_results['transform'],
                 "crs": veto_results['crs'],
-                "embeddings": veto_results['embeddings'],
                 "features": veto_results['features']})
-            
-            if 'rejected' in veto_results:
-                results['rejected'] = veto_results['rejected']
 
-        keep_always = {"features", "obj_score", 'embeddings'} # for object metadata and scoring!
+        keep_always = {"features", "obj_score"} # for object metadata and scoring!
         return {k: v for k, v in results.items() if k in requested_returns or k in keep_always}
 
     @staticmethod
@@ -453,39 +411,12 @@ class Deployer:
         table = pd.DataFrame.from_dict(features, orient="index")
         return gdf.join(table, on="object_id")
 
-    @staticmethod
-    def attach_embeddings(gdf, embeddings):
-        if gdf.empty or not embeddings:
-            return gdf
-        # skipped objects have a bare nan instead of a vector
-        ids = [k for k, v in embeddings.items() if np.ndim(v) > 0]
-        if not ids:
-            return gdf
-        arr = np.stack([np.asarray(embeddings[k], dtype=np.float32).ravel() for k in ids])
-        table = pd.DataFrame(arr, index=ids, columns=[f"emb_{i}" for i in range(arr.shape[1])])
-        return gdf.join(table, on="object_id")
-
     # merges all veto-cleaned predictions and then sieves remaining predictions
     # which are too physically small to be reasonably resolvable given the native DEM. 
     def polygonize(self, array, transform, crs, threshold=0.0,  band=4096):
-        """
-        Converts a binary mask array into a GeoDataFrame of polygons.
+        """Convert a labelled array to a GeoDataFrame with one row per object id.
 
-        Parameters
-        ----------
-        array: np.ndarray
-            2D binary mask array where non-zero values represent the objects to be polygonized.
-        transform: affine.Affine
-            Affine transformation for the array.
-        crs: rasterio.crs.CRS
-            Coordinate reference system for the output GeoDataFrame.
-        threshold: float
-            The threshold value for the array. Values above this threshold will be considered as part of the objects to be polygonized.
-
-        Returns
-        -------
-        gdf: geopandas.GeoDataFrame
-            GeoDataFrame containing the polygons of the objects in the input array.
+        Only values above threshold are used. Works in strips of `band` rows to limit memory.
         """
 
         array = np.asarray(array)
@@ -536,98 +467,49 @@ class Deployer:
         if not gdf.empty:
             gdf["area_m2"] = gdf.geometry.area
 
-        log.info(f"Attaching features and embeddings to GeoDataFrame")
+        log.info(f"Attaching features to GeoDataFrame")
         gdf = self.attach_features(gdf, results.get("features"))
-        gdf = self.attach_embeddings(gdf, results.get("embeddings"))
 
         return gdf
 
+    @staticmethod
+    def save_geotiff(array, transform, crs, path, band=4096):
+        """Write a 2D array to a float32 GeoTIFF in strips of `band` rows, with NaN as nodata."""
+        h, w = array.shape
+        with rio.open(path, "w", driver="GTiff", height=h, width=w, count=1, dtype="float32", crs=crs, transform=transform, nodata=np.nan, tiled=True, compress="deflate", BIGTIFF="IF_SAFER") as dst:
+            for r0 in range(0, h, band):
+                chunk = np.asarray(array[r0:r0 + band], dtype=np.float32)
+                dst.write(chunk, 1, window=Window(0, r0, w, chunk.shape[0]))
+
     def save_predictions(self, results, output_path):
-        """
-        Saves the merged predictions to disk in the specified format (shapefile, GeoTIFF, or NumPy array) based on the requested returns in the configuration.
+        """Save predictions.shp, plus unvetoed.npy and unvetoed.tif if requested, and return the predictions GeoDataFrame."""
 
-        Parameters
-        ----------
-
-        results: dict
-            Dictionary containing the results from the sweep method, including merged predictions, transform, and CRS.
-        output_path: str or Path
-            Path to save the merged predictions.
-
-        Returns
-        -------
-        gdf: geopandas.GeoDataFrame
-            GeoDataFrame containing the merged predictions as polygons.
-        """
-
-        cfg = self.cfg
-        requested_returns = cfg.requested_returns
-
-        log.info(f"Saving predictions to {output_path} with requested returns: {requested_returns}")
-
-        gdf = self.results_to_gdf(results)
-        transform, crs = results["transform"], results["crs"]
-
-        # polygonize rejected objects (at veto stage)
-        if "rejected" in results:
-            rejected = results["rejected"]
-            if not np.all(rejected == 0):
-                rejected_gdf = self.polygonize(rejected, transform, crs, threshold=0.0)
-                rejected_gdf["area_m2"] = rejected_gdf.geometry.area
-                rejected_gdf = self.attach_features(rejected_gdf, results.get("features"))
-                results["rejected"] = rejected_gdf
-    
+        log.info(f"Saving predictions to {output_path}")
         output_path = Path(output_path)
         output_path.mkdir(parents=True, exist_ok=True)
 
-        NPYS = ["raw", "provisional", "obj_score", 'unvetoed']
-        GDFS = ['rejected']
-        saved = {}
-
-        for req in requested_returns:
-            if req == "predictions":
-                out_path = output_path / "predictions.shp"
-                gdf.to_file(out_path, driver="ESRI Shapefile")
-            elif req in GDFS:
-                out_path = output_path / f"{req}.shp"
-                results[req].to_file(out_path, driver="ESRI Shapefile")
-            elif req in NPYS:
-                out_path = output_path / f"{req}.npy"
-                np.save(out_path, results[req])
-            else:
-                continue
-            saved[req] = out_path
-
-        print("Saved outputs:")
-        for k, v in saved.items():
-            print(f" {k} saved to: {v}")
+        gdf = self.results_to_gdf(results)
+        gdf.to_file(output_path / "predictions.shp", driver="ESRI Shapefile")
+        if "unvetoed" in results:
+            np.save(output_path / "unvetoed.npy", results["unvetoed"])
+            self.save_geotiff(results["unvetoed"], results["transform"], results["crs"], output_path / "unvetoed.tif")
 
         return gdf
 
     def cleanup(self):
+        """Delete this run's temp/<run_id> folder."""
         def report(func, path, exc_info):
             print(f"cleanup failed on {path}: {exc_info[1]}")
 
-        for p in [self.cfg.deployer_scratch, self.cfg.predictor_scratch]:
-            if p.exists():
-                shutil.rmtree(p, onerror=report)
-
-        if self.cfg.to_veto:
-            if Path(self.postprocessor.dem_source.temp_path).exists():
-                os.unlink(self.postprocessor.dem_source.temp_path) # remove the temporary DEM file created by the PostProcessor's WindowedDataSource
-
-        print(f"Cleaned up scratch directory: {self.scratch_dir}")
+        if self.run_dir.exists():
+            shutil.rmtree(self.run_dir, onerror=report)
+            print(f"Cleaned up temporary directory: {self.run_dir}")
 
 # self contained res predictor to decrease amount of calculations needed to be made repetitively!
 class ResPredictor():
-    """
-    Predicts probability maps for a single resolution using the Mask R-CNN model.
-    Handles tiling the input DEM, running predictions on each tile, and merging the resullts.
-    
-    Internally calls ModelWrapper.predict() to run the model on each tile, and merges the results into a single probability map.
-    """
+    """Predicts the probability map for one resolution: tiles the DEM, runs the model in batches and blends the overlapping tiles."""
 
-    def __init__(self, res, model, norm_stats, run_id, cfg=None, dem_source=None):
+    def __init__(self, res, model, norm_stats, scratch_dir, cfg=None, dem_source=None):
 
         cfg = cfg or config.get()
         log.info(f"Initializing ResPredictor for resolution {res:g} m")
@@ -635,7 +517,6 @@ class ResPredictor():
         self.model = model
         self.norm_stats = norm_stats
 
-        self.run_id = run_id
         self.dem_source = dem_source
         self.device = cfg.device
         self.dem_path = cfg.dem_path
@@ -645,7 +526,7 @@ class ResPredictor():
         self.NODATA = cfg.nodata
         self.sigma_px = cfg.sigma_px
         self.base_res = min(cfg.resolutions)
-        self.scratch_dir = REPO_ROOT / "scratch" / "predict" / self.run_id
+        self.scratch_dir = Path(scratch_dir)
         self.scratch_dir.mkdir(parents=True, exist_ok=True)
 
         n = system.get().cpu_count
@@ -721,6 +602,7 @@ class ResPredictor():
 
         slope = np.sqrt(sx ** 2 + sy ** 2)
         rr = dem_padded - smoothed
+        invalid |= ~np.isfinite(rr) # the blur reaches further than the dilation, so also skip pixels it turned to NaN
 
         # cut to size!
         s, e = self.overlap_px, self.overlap_px + self.tile_size
@@ -940,7 +822,7 @@ class ResPredictor():
             band = band - self.norm_stats[name]['median']
         band = band / self.norm_stats[name]['iqr']
 
-        return band
+        return np.clip(band, -20, 20) # same limits as training
     
     def _prepare_tile(self, tile):
 

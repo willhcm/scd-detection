@@ -1,12 +1,4 @@
-"""Dataset preparation shared by detector and veto training.
-
-The detector pipeline starts with tiled ``.npz`` files. :class:`DatasetWrapper`
-creates train/validation splits, estimates training-only normalization
-statistics, and hands both to ``MaskRCNNDataset``. The veto pipeline performs
-the analogous preparation with :class:`VetoDataset` for candidate samples
-generated from detector predictions. The resulting loaders are consumed by
-``Trainer`` and ``VetoTrainer`` respectively.
-"""
+"""Splits, sampling and normalisation stats for detector and veto training."""
 
 from pathlib import Path
 
@@ -47,17 +39,9 @@ def label_objects(labels, centres=True):
 
 
 class DatasetWrapper:
-    """Prepare detector tiles, splits, sampling, and normalization.
+    """Builds detector splits, loaders and normalisation stats from .npz tiles.
 
-    The wrapper keeps the split and preprocessing contract in one place:
-    training datasets are augmented, validation datasets are not, and both
-    use statistics estimated only from the training paths. ``Trainer`` stores
-    :attr:`normalization_stats` in its checkpoint for inference.
-
-    Distributions are reported at two levels: tiles (``report_distribution``,
-    ``plot_distribution``, training split only) and individual positive
-    objects, i.e. connected blobs in a tile's label mask
-    (``report_object_distribution``, ``plot_object_distribution``, both splits).
+    Stats come from the training tiles only. Only the training set is augmented.
     """
 
     def __init__(self, root_dir, seed=42):
@@ -79,13 +63,10 @@ class DatasetWrapper:
         num_workers=0,
         pin_memory=False):
 
-        """Build the detector train and validation loaders.
+        """Build the training and validation loaders.
 
-        This is the main handoff to ``Trainer``. It selects a geographic
-        holdout or random split, applies a diameter-aware sampler to the
-        training dataset, and uses the shared Mask R-CNN collator for
-        variable-length instance targets. ``num_workers`` controls parallel
-        sample loading, and ``pin_memory`` enables faster host-to-device copies.
+        random_train: random split excluding folded_out_region. Otherwise that region is the validation set.
+        Training tiles are sampled by object diameter.
         """
         if num_workers < 0:
             raise ValueError("num_workers must be non-negative")
@@ -111,12 +92,7 @@ class DatasetWrapper:
         return train_loader, val_loader
 
     def generate_random_split(self, test_size=0.2, exclude_region=None):
-        """Create a reproducible random split and normalized datasets.
-
-        Normalization is learned after splitting and therefore excludes
-        validation tiles. The returned training dataset enables augmentation;
-        validation does not.
-        """
+        """Random split, optionally leaving exclude_region out of both sets. Returns (train, val) datasets."""
         paths = sorted(self.root_dir.glob("*.npz"))
 
         if exclude_region:
@@ -128,13 +104,7 @@ class DatasetWrapper:
         return self._prepare(train_paths, val_paths)
 
     def generate_dataset(self, test_region=None):
-        """Create a geographic holdout or default random detector split.
-
-        When ``test_region`` is provided, all tiles from that region become
-        validation data. Otherwise files are split 80/20 using a fixed seed.
-        Both paths estimate normalization from training tiles before
-        constructing ``MaskRCNNDataset`` instances.
-        """
+        """Hold out test_region for validation, or use a random 80/20 split if None. Returns (train, val) datasets."""
         if test_region is None:
             return self.generate_random_split()
 
@@ -162,7 +132,7 @@ class DatasetWrapper:
     # tile level stats
 
     def plot_distribution(self):
-        """Plot resolution, geography, and positive/negative distributions."""
+        """Plot training tile counts by resolution, region and positive/negative."""
         fig, axs = plt.subplots(1, 3, figsize=(25, 10))
 
         bin_width = 2.5
@@ -196,7 +166,7 @@ class DatasetWrapper:
         plt.show()
 
     def report_distribution(self):
-        """Print split distributions and negative-sampling requirements."""
+        """Print training tile counts and the negatives needed to reach 30% positive."""
         if not hasattr(self, "resolution_bins"):
             self.get_required_negative_counts(
                 (0, np.nextafter(max(self.resolutions_positive_distribution), np.inf)),
@@ -234,15 +204,9 @@ class DatasetWrapper:
         ratio_tolerance=0.05,
         bin_width=2.5,
     ):
-        """Return missing-negative counts for each resolution bin in a range.
+        """Return the number of extra negative tiles each resolution bin needs.
 
-        Bins use the fixed-width boundaries used by the distribution plot. A
-        bin is considered balanced when its positive fraction is within
-        ``ratio_tolerance`` of the target.
-
-        The method reads distributions populated by a split method, stores
-        the computed bins for the reporting helpers, and does not alter the
-        underlying tile split.
+        Bins within ratio_tolerance of target_positive_ratio, or below it, need none. Generate a split first.
         """
         if not 0 < target_positive_ratio < 1:
             raise ValueError("target_positive_ratio must be between 0 and 1.")
@@ -428,12 +392,10 @@ class DatasetWrapper:
     # sampling and tile metadata
 
     def _diameter_weighted_sampler(self, paths, alpha=0.5, neg_frac=0.7):
-        """Create a sampler balancing object diameter and negative tiles.
+        """Sample tiles by the inverse frequency of their largest object's diameter.
 
-        The sampler is passed directly to the training ``DataLoader`` by
-        :meth:`get_loaders`. Positive tiles are weighted by the inverse
-        frequency of their diameter bin, while unlabeled tiles receive the
-        configured negative mass.
+        alpha: strength of the balancing, 0 for none.
+        neg_frac: fraction of samples that are negative tiles.
         """
         max_d = np.zeros(len(paths))
         for i, path in enumerate(paths):
@@ -513,28 +475,16 @@ class DatasetWrapper:
         out.to_file(output_path, driver="ESRI Shapefile")
 
 class VetoDatasetWrapper():
-    """Prepare candidate samples for the veto-classifier training stage.
-
-    Candidate files contain context bands, candidate masks, scalar features,
-    and labels generated upstream from detector predictions. This wrapper
-    creates the split and normalization metadata consumed by ``VetoDataset``
-    and, in turn, ``VetoTrainer``.
-    """
+    """Builds veto splits, loaders and normalisation stats from candidate .npz files."""
 
     def __init__(self, root):
-        """Initialize the candidate-data root and statistics container."""
+        """root: directory of candidate .npz files."""
         self.root = Path(root)
         self.seed = 42
         self.normalization_stats = {}
 
     def get_loaders(self, random_train=True, folded_out_region=None, batch_size=16):
-        """Split candidate files and return veto train/validation loaders.
-
-        Random splitting is used when ``random_train`` is true. Otherwise a
-        geographic holdout must be supplied. Statistics are learned before
-        constructing ``VetoDataset`` instances, so augmented training and
-        validation samples share the training partition's normalization.
-        """
+        """Build loaders from a random 80/20 split, or hold out folded_out_region if random_train is False."""
         
         all_paths = list(self.root.glob('*.npz'))
 
@@ -566,7 +516,7 @@ class VetoDatasetWrapper():
         return train_loader, val_loader
 
     def _get_region(self, path):
-        """Read a candidate sample's geographic region metadata."""
+        """Read a candidate's region."""
         with np.load(path, allow_pickle=True) as tile:
             return tile["region"].item()
 
@@ -577,12 +527,7 @@ class VetoDatasetWrapper():
         
 
     def _estimate_normalisation_stats(self, n_samples_per_tile=5000, seed=42):
-        """Estimate robust statistics for veto image and scalar inputs.
-
-        The sampled context, candidate DEM, and scalar values become the
-        normalization metadata passed to ``VetoDataset`` and later packaged
-        into ``Vetoer.pt`` by ``VetoTrainer``.
-        """
+        """Median and IQR of each band and scalar from the training candidates, plus the list of regions."""
 
         channels = ['DEM', 'SLOPE', 'RR', 'LAPLACE']
         scalar_names = list(VETO_SCALAR_NAMES)
@@ -619,7 +564,7 @@ class VetoDatasetWrapper():
                     tile_median = np.median(img_data['DEM'].ravel()[valid])
                     vals = vals - tile_median
                 if name == 'SLOPE':
-                    vals = np.power(np.maximum(vals, 0), 0.25) # sqrt of slope values
+                    vals = np.power(np.maximum(vals, 0), 0.25) # fourth root of slope values
 
                 samples[name].append(vals)
             for name, value in scalars.items():

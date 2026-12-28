@@ -1,26 +1,21 @@
 import torch
 
-from scd.modelling.MaskRCNN import MaskRCNN
-from scd. modelling.baselines import load_baseline
+from scd.modelling.maskrcnn import MaskRCNN
+from scd.modelling.baselines import load_baseline
 
 class ModelWrapper:
-    """
-    A wrapper class for the Mask R-CNN model used for prediction.
-    """
+    """Loads a detector or baseline checkpoint and returns one probability map per tile."""
 
     def __init__(
         self,
         model_dict,
         score_threshold=0.60,
-        mask_threshold=0.40,
-        backbone_name="resnet50",
-        upgrade_heads=False,
-        encode_resolution=True,
+        mask_threshold=0.0,
         model_type=None,
         staged=True):
 
         if model_type is None:
-            self.model = MaskRCNN(backbone_name=backbone_name, upgrade_heads=upgrade_heads)
+            self.model = MaskRCNN(mode='eval')
         else:
             self.model = load_baseline(model_type, staged)
 

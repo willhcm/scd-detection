@@ -44,7 +44,7 @@ class ConvNeXtV2DecoderBlock(nn.Module):
 
 
 class ConvNeXtV2FCMAE(nn.Module):
-    """Dense ConvNeXt V2 masked-image reconstruction pretrainer."""
+    """Masked-image reconstruction pretraining for the ConvNeXt V2 encoder. Uses dense, not sparse, convolutions."""
 
     def __init__(
         self,

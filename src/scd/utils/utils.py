@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+import uuid
 from pathlib import Path
 import math
 from collections import Counter, deque
@@ -36,13 +37,10 @@ OVERLAP_SIGMA_MULTIPLIER = 3
 OVERLAP_PX = int(OVERLAP_SIGMA_MULTIPLIER * RR_SIGMA_PX)
 DEFAULT_FEATURES = ("DEM", "DEM_SLOPE", "RR", "LAPLACE")
 
-
-REPO_ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = Path(__file__).resolve().parents[3]
 
 class WindowedDataSource:
-    """
-    A class to handle windowed reading and reprojection of raster data from a file.
-    """
+    """Reads and reprojects windows of a raster file."""
 
     def __init__(self, path, type="DEM", nominal_res=None, temp_path=None):
         self.path = path
@@ -72,7 +70,7 @@ class WindowedDataSource:
         return cls(path=path, type=type)
 
     @classmethod
-    def from_tiff_utm(cls, path, resolution=None, type="DEM"):
+    def from_tiff_utm(cls, path, resolution=None, type="DEM", dem_dir=None):
 
         with rio.open(path) as src:
             if src.crs is None:
@@ -94,26 +92,18 @@ class WindowedDataSource:
                 )
                 resolution = float(abs(projected_transform.a))
 
-        temp_path = cls.reproject_raster(src_path=path, dst_crs=target_crs, resolution=resolution)
+        temp_path = cls.reproject_raster(src_path=path, dst_crs=target_crs, resolution=resolution, dem_dir=dem_dir)
         
         return cls(path=temp_path, type=type, nominal_res=resolution, temp_path=temp_path)
 
     # add to a helper .py later
     @staticmethod
-    def reproject_raster(src_path, dst_crs, resolution=None):
-        """
-        Reproject a raster file to a new coordinate reference system (CRS).
+    def reproject_raster(src_path, dst_crs, resolution=None, dem_dir=None):
+        """Reproject a raster to dst_crs in a temporary GeoTIFF in dem_dir (default: a new temp/<uuid>/DEM) and return its path. The caller deletes it."""
 
-        Parameters:
-        - src_path: Path to the source raster file.
-        - dst_crs: Target CRS in the format "EPSG:XXXX".
-
-        Returns:
-        - None
-        """
-
-        (REPO_ROOT / "temp").mkdir(exist_ok=True)
-        fd, dst_path = tempfile.mkstemp(suffix=".tif", dir=REPO_ROOT / "temp")
+        dem_dir = Path(dem_dir or REPO_ROOT / "temp" / uuid.uuid4().hex / "DEM")
+        dem_dir.mkdir(parents=True, exist_ok=True)
+        fd, dst_path = tempfile.mkstemp(suffix=".tif", dir=dem_dir)
         os.close(fd)
 
         with rio.open(src_path) as src:
@@ -714,7 +704,10 @@ class SceneTiler:
         edge_tolerance: float = 0.10,
         skip_edge_tiles: bool = True,
         region: str = None):
-        """Export one scale-normalised tile per label or label group."""
+        """Export one tile per label, or per group of nearby labels if cluster is True.
+
+        Resolution is chosen so the object spans a random fraction of the tile within obj_frac_range.
+        """
         if out_path is None:
             raise ValueError("out_path is required.")
         if not isinstance(tile_size, (int, np.integer)) or tile_size < 1:

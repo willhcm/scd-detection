@@ -18,16 +18,12 @@ from torchvision.models.detection import MaskRCNN_ResNet50_FPN_Weights
 from scd.modelling.mae import create_convnextv2_encoder
 from scd.utils.features import handle_outliers
 
-REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+REPO_ROOT = Path(__file__).resolve().parents[3]
 _BANDS_TO_LOAD = ['DEM', 'DEM_SLOPE', 'RR', 'LAPLACE']
 
 
 class ResolutionFiLM(nn.Module):
-    """
-    Generates per-channel gamma/beta from a scalar resolution value.
-
-    Feature Linear Modulation.
-    """
+    """Generates per-channel gamma and beta from a scalar resolution (feature-wise linear modulation)."""
 
     def __init__(self, out_channels=256, hidden=64):
         super().__init__()
@@ -47,11 +43,7 @@ class ResolutionFiLM(nn.Module):
 
 # encodes film resolutions into backbone features, so that the RPN and ROI heads can be conditioned on resolution.
 class FiLMBackbone(nn.Module):
-    """
-    Wraps torchvision's BackboneWithFPN so every FPN level gets modulated
-    by a resolution conditioning vector before being handed to the RPN/ROI heads.
-    Actual implementation of FiLM onto backbone features. Embeds the resolution of the input image, allowing the model to adapt predictions based on this context.
-    """
+    """Wraps a backbone and FPN so every FPN level is modulated by the tile resolution before the RPN and ROI heads."""
 
     def __init__(self, backbone_with_fpn, encode_resolution=True):
         super().__init__()
@@ -110,21 +102,22 @@ class ConvNeXtV2FPN(nn.Module):
         return self.fpn(features)
 
 class MaskRCNN(nn.Module):
-    """
-    Wrapper around torchvision's Mask R-CNN model.
-    Includes custom modifications to allow for FiLM conditioning on resolution and custom anchor sizes/aspect ratios.
+    """Mask R-CNN with a 4-channel ConvNeXt V2 Tiny + FPN backbone and FiLM conditioning on resolution.
+
+    mode: 'train' loads COCO weights for the RPN and ROI heads; 'eval' skips them. The final box and mask predictors are always new.
     """
 
     def __init__(
         self,
         num_classes=2,
         staged=False,
-        image_size=800):
+        image_size=800,
+        mode='train'):
 
         super().__init__()
 
         # changed proposal thresholds 
-        self.model = maskrcnn_resnet50_fpn()
+        self.model = maskrcnn_resnet50_fpn(weights_backbone=None)
         
         self.model.transform.min_size = (image_size,)
         self.model.transform.max_size = image_size
@@ -136,7 +129,9 @@ class MaskRCNN(nn.Module):
  
         self.model.backbone = FiLMBackbone(
             ConvNeXtV2FPN(in_channels=self.in_channels))
-        self._load_coco_heads()
+
+        if mode != 'eval':
+            self._load_coco_heads()
 
         self.model.transform.image_mean = [0.0] * self.in_channels
         self.model.transform.image_std = [1.0] * self.in_channels
@@ -146,7 +141,7 @@ class MaskRCNN(nn.Module):
         self.loss_weights = loss_weights or {}
 
     def _load_coco_heads(self):
-        """Load the COCO-pretrained heads into the model."""
+        """Load COCO-pretrained RPN and ROI head weights."""
         state = MaskRCNN_ResNet50_FPN_Weights.COCO_V1.get_state_dict(progress=True)
         for name in ("rpn", "roi_heads"):
             prefix = name + "."
@@ -155,21 +150,11 @@ class MaskRCNN(nn.Module):
 
     def backbone_stage_modules(self):
         body = self.model.backbone.body
-        if self.backbone_name == "convnextv2_tiny":
-            return {
-                "conv1": (body.stem_0, body.stem_1),
+        return {"conv1": (body.stem_0, body.stem_1),
                 "layer1": (body.stages_0,),
                 "layer2": (body.stages_1,),
                 "layer3": (body.stages_2,),
-                "layer4": (body.stages_3,),
-            }
-        return {
-            "conv1": (body.conv1,),
-            "layer1": (body.layer1,),
-            "layer2": (body.layer2,),
-            "layer3": (body.layer3,),
-            "layer4": (body.layer4,),
-        }
+                "layer4": (body.stages_3,)}
 
     def set_training_stage(self, stage):
 
@@ -180,8 +165,7 @@ class MaskRCNN(nn.Module):
 
         self.model.rpn.requires_grad_(True)
         self.model.roi_heads.requires_grad_(True)
-        if stage >= 2 or self.backbone_name == "convnextv2_tiny":
-            backbone.fpn.requires_grad_(True)
+        backbone.fpn.requires_grad_(True)
 
         layers = self.backbone_stage_modules()
         names = ["conv1"]
@@ -197,9 +181,7 @@ class MaskRCNN(nn.Module):
                 m.requires_grad_(True)
  
     def _replace_heads(self, num_classes):
-        """
-        Replaces the classification and mask heads of the model to predict a different number of classes.
-        """
+        """Replace the box and mask predictors to output num_classes."""
         box_in_features = self.model.roi_heads.box_predictor.cls_score.in_features
         self.model.roi_heads.box_predictor = FastRCNNPredictor(box_in_features, num_classes)
  
@@ -223,10 +205,7 @@ class MaskRCNN(nn.Module):
 
 # AI assistance with several refactors of dataset when changing augmentation and channel logic.
 class MaskRCNNDataset(Dataset):
-    """
-    A PyTorch Dataset class for loading and preprocessing data for Mask R-CNN training.
-    Each item in the dataset consists of an image, target dictionary, and resolution value.
-    The target dictionary contains bounding boxes, labels, masks, and other relevant information."""
+    """Loads .npz tiles as (image, target). The target holds boxes, labels, instance masks and normalised resolution."""
 
     # remove path checking for time optimisation
     def __init__(self, all_paths, norm_stats, augment=True, min_instance_area=25,):
@@ -244,16 +223,8 @@ class MaskRCNNDataset(Dataset):
     def __len__(self):
         return len(self.paths)
 
-    def save_paths(self, run, name, folded_out_region=None):
-        if folded_out_region is not None:
-            np.savez(REPO_ROOT / 'paths' / f"{name}_paths_{run}_{folded_out_region}.npz", self.paths)
-        else:
-            np.savez(REPO_ROOT / 'paths' / f"{name}_paths_{run}.npz", self.paths)
-
     def _mask_to_instances(self, mask):
-        """
-        Converts a binary mask into instance masks, bounding boxes, and other relevant information.
-        Returns a tuple of (boxes, labels, masks, areas, iscrowd)."""
+        """Split a binary mask into instances. Returns (boxes, labels, masks, areas, iscrowd)."""
         binary = mask > 0
 
         labelled, n = label(binary)
@@ -321,9 +292,7 @@ class MaskRCNNDataset(Dataset):
     
     # same augmentation changes as made in FPNCN
     def _spatial_augment(self, image, mask, res):
-        """
-        Apply identical spatial transformations to every channel and the mask.
-        """
+        """Apply the same random flips, rotation and crop-zoom to the image and mask. Crop-zoom also scales res."""
         image = image.copy()
         mask = mask.copy()
         
@@ -348,9 +317,7 @@ class MaskRCNNDataset(Dataset):
     @staticmethod
     def _augment_resolution(res_value):
 
-        """
-        Augment the resolution value by adding Gaussian noise. resolution in log space prior to augmentation.
-        """
+        """Add Gaussian noise to the normalised log resolution, clipped to [0, 1]."""
         noise = np.random.normal(loc=0.0, scale=0.1)
         resolution_augmented = res_value + noise
         resolution_augmented = np.clip(resolution_augmented, 0.0, 1.0)

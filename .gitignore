@@ -5,3 +5,9 @@ tests/
 notebooks/
 *.egg-info/
 build/
+__pycache__/
+*.pyc
+scratch/
+temp/
+paths/
+runs/

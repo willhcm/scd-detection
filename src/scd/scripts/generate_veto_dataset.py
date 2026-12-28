@@ -1,5 +1,6 @@
 from pathlib import Path
 import argparse
+import shutil
 
 from scd.utils.utils import VetoDatasetMaker
 import scd.inference.system as system
@@ -12,11 +13,11 @@ REGION_MAP = {
 
 def parse():
     parser = argparse.ArgumentParser(
-        description="Generate a veto training dataset from DEM tiles."
+        description="Generate veto training candidates from DEMs and retain/reject shapefiles."
     )
-    parser.add_argument("--root", type=str, required=True)
-    parser.add_argument("--output", type=str, default="results/veto_dataset")
-    parser.add_argument("--regions", nargs="+", default=None)
+    parser.add_argument("--root", type=str, required=True, help="Directory with one folder per region, each holding a DEM .tif and reject_predictions.shp, plus optionally retain_predictions.shp.")
+    parser.add_argument("--output", type=str, default="results/veto_dataset", help="Output directory for candidate .npz files, relative to the current directory.")
+    parser.add_argument("--regions", nargs="+", default=None, help="Region folder names, or 'all'. Required.")
 
     return parser.parse_args()
 
@@ -57,7 +58,10 @@ def main():
                                  dem_path = dem_path,
                                  region = REGION_MAP.get(region, region))
 
-        maker.export(output)
+        try:
+            maker.export(output)
+        finally:
+            shutil.rmtree(Path(maker.dem_source.temp_path).parents[1]) # temp/<uuid>
 
 
 if __name__ == "__main__":

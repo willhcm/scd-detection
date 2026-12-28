@@ -20,10 +20,8 @@ def tile_name(lat, lon):
     return f"Copernicus_DSM_COG_10_{ns}{abs(lat):02d}_00_{ew}{abs(lon):03d}_00_DEM"
 
 class Cop30Loader:
-    """
-    Downloads and warps Copernicus 30m DEM tiles from AWS S3.
-    """
-    def __init__(self, tile_dir, workers=16):
+    """Downloads Copernicus 30 m DEM tiles from AWS S3 and warps them to UTM."""
+    def __init__(self, tile_dir, workers=8):
         self.tile_dir = tile_dir
         self.workers = workers
         self.s3 = boto3.client(
@@ -66,7 +64,7 @@ class Cop30Loader:
         with ThreadPoolExecutor(self.workers) as pool:
             return list(pool.map(self._fetch, names))
 
-    def warp_zone(self, epsg, out_path, res=30, buffer_deg=0.1, lat_range=None):
+    def warp_zone(self, epsg, out_path, res=30, buffer_deg=0.25, lat_range=None):
         names, (west, south, east, north) = self.wanted(epsg, lat_range)
         if not names:
             raise ValueError(f"no tiles for {epsg}")

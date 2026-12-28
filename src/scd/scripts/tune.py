@@ -12,7 +12,7 @@ from scd.inference.config import DeployConfig
 from scd.modelling.tuning import Tuner
 
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = Path(__file__).resolve().parents[3]
 RESULTS_DIR = REPO_ROOT / "results"
 
 # keys must be DeployConfig field names
@@ -25,8 +25,7 @@ PARAM_GRID = {
     'keep_threshold': np.arange(0.3, 0.7, 0.05).tolist(),
 }
 
-# Continuous ranges used by Bayesian search. Bounds match the minimum and
-# maximum values represented in PARAM_GRID.
+# Continuous ranges used by Bayesian search. Wider than PARAM_GRID.
 PARAM_SPACE = {
     'score_threshold': {'type': 'float', 'low': 0.1, 'high': 0.9},
     'veto_threshold': {'type': 'float', 'low': 0.1, 'high': 0.975},
@@ -225,22 +224,21 @@ def main(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Tune SCD model thresholds on DEM data.")
-    parser.add_argument("--dem_path", type=Path, default=REPO_ROOT / "tiles")
-    parser.add_argument("--model_state_path", type=Path, default=REPO_ROOT / "models" / "maskrcnn.pt")
-    parser.add_argument("--run_name", type=str, required=True, help="Name of the run.")
-    parser.add_argument("--veto_model_state_path", type=Path, required=False, help="Path to the veto model state dictionary.")
-    parser.add_argument("--device", type=str, default=_CONFIG_FIELDS["device"].default, help="Device to run the model on (e.g., 'cuda' or 'cpu').")
-    parser.add_argument("--resolutions", type=float, nargs='+', default=[1.0], help="List of resolutions to process.")
-    parser.add_argument("--no_veto", action="store_true", help="dont veto")
-    parser.add_argument("--label_path", type=Path, help="Path to the label file for evaluation.")
-    parser.add_argument("--areas_config", type=Path, help=("JSON file defining multiple test areas. Each area needs dem_path, model_state_path and label_path; optional fields are "
-            "name, veto_model_state_path, device, resolutions and native_res."))
+    parser.add_argument("--dem_path", type=Path, default=REPO_ROOT / "tiles", help="DEM raster. Ignored with --areas_config.")
+    parser.add_argument("--model_state_path", type=Path, default=REPO_ROOT / "models" / "maskrcnn.pt", help="Detector checkpoint, relative to the repository root.")
+    parser.add_argument("--run_name", type=str, required=True, help="Run name. Creates results/<run_name>, which must not exist.")
+    parser.add_argument("--veto_model_state_path", type=Path, required=False, help="Veto checkpoint, relative to the repository root. Required unless --no_veto or --areas_config.")
+    parser.add_argument("--device", type=str, default=_CONFIG_FIELDS["device"].default, help="Device to run on, e.g. 'cuda' or 'cpu'.")
+    parser.add_argument("--resolutions", type=float, nargs='+', default=[1.0], help="Resolutions in metres to run at.")
+    parser.add_argument("--no_veto", action="store_true", help="Skip the veto classifier.")
+    parser.add_argument("--label_path", type=Path, help="Label shapefile. Required unless --areas_config.")
+    parser.add_argument("--areas_config", type=Path, help="JSON file of test areas. Each needs dem_path, model_state_path and label_path, plus veto_model_state_path unless --no_veto. Optional: name, device, resolutions, native_res.")
     
-    parser.add_argument("--method", choices=("grid", "bayes"), default="bayes", help="Hyperparameter search method.",)
-    parser.add_argument("--n_trials", type=int, default=100)
-    parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--study_name", type=str, default=None)
-    parser.add_argument("--storage", type=str, default=None, help="Optuna storage URL, e.g. sqlite:///tuning.db.",)
+    parser.add_argument("--method", choices=("grid", "bayes"), default="bayes", help="Search method.")
+    parser.add_argument("--n_trials", type=int, default=100, help="Number of trials for --method bayes.")
+    parser.add_argument("--seed", type=int, default=42, help="Sampler seed for --method bayes.")
+    parser.add_argument("--study_name", type=str, default=None, help="Optuna study name. Resumes an existing study if --storage is set.")
+    parser.add_argument("--storage", type=str, default=None, help="Optuna storage URL, e.g. sqlite:///tuning.db.")
 
     hp = parser.add_argument_group("deployer hyperparameters")
     for name, default in DEPLOYER_PARAMS.items():

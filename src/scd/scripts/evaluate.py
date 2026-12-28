@@ -6,17 +6,17 @@ import torch
 from scd.modelling.baselines import BaselineTrainer
 from scd.scripts.predict import main as predict
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = Path(__file__).resolve().parents[3]
 RESULTS_DIR = REPO_ROOT / "results"
 
 def parse():
     parser = argparse.ArgumentParser(description="Train and evaluate a baseline model.")
-    parser.add_argument("--model", required=True, choices=["maskrcnn", "unet"])
-    parser.add_argument("--root", required=True)
-    parser.add_argument("--output", type=Path, default=Path("results/baseline"))
-    parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
-    parser.add_argument("--epochs", type=int, default=120)
-    parser.add_argument("--staged", action="store_true", help="Mask R-CNN only")
+    parser.add_argument("--model", required=True, choices=["maskrcnn", "unet"], help="Baseline to train.")
+    parser.add_argument("--root", required=True, help="Directory of .npz training tiles.")
+    parser.add_argument("--output", type=Path, default=Path("results/baseline"), help="Checkpoint and metrics directory, relative to the current directory.")
+    parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu", help="Device to run on, e.g. 'cuda' or 'cpu'.")
+    parser.add_argument("--epochs", type=int, default=120, help="Maximum number of training epochs.")
+    parser.add_argument("--staged", action="store_true", help="Unused: the Mask R-CNN baseline is always staged.")
     return parser.parse_args()
 
 
@@ -34,8 +34,8 @@ def main():
             run_name=f"baseline/{args.model}_predict",
             device=args.device,
             resolutions=[10, 15, 20, 25, 30],
-            score_threshold=0.7,
-            veto_threshold=0.7,
+            score_threshold=0.6,
+            veto_threshold=0.6,
             keep_threshold=0.5,
             object_threshold=0.5,
             size_sigma=0.6,

@@ -67,8 +67,10 @@ def run_windowed(block, tokens, grid_size, window):
     return x.reshape(batch, h * w, channels)
 
 class ViTEncoder(nn.Module):
-    """Plain ViT with windowed attention, except at the four tap blocks
-    (d/4, 2d/4, 3d/4, d) which attend globally and are returned as feature maps."""
+    """Plain ViT with windowed attention, except for four evenly spaced blocks that attend globally.
+
+    Returns a single feature map from the last block.
+    """
 
     def __init__(
         self,
@@ -163,7 +165,7 @@ class ViTEncoder(nn.Module):
         return map
 
 class ViTMAE(nn.Module):
-    """Masked patch reconstruction pretraining for the detector's ViT encoder."""
+    """Masked patch reconstruction pretraining for the ViT encoder."""
 
     def __init__(
         self,
@@ -174,7 +176,7 @@ class ViTMAE(nn.Module):
         depth=12,
         num_heads=3,
         drop_path_rate=0.1,
-        mask_ratio=0.75,
+        mask_ratio=0.6,
         decoder_embed_dim=256,
         decoder_depth=4,
         norm_pix_loss=True):

@@ -1,16 +1,6 @@
-"""Training orchestration for the Mask R-CNN and veto models.
+"""Training loops for the Mask R-CNN detector and the veto classifier.
 
-The trainers sit between the dataset wrappers in
-``loaders.DatasetTools`` and the model implementations in this package.
-``DatasetWrapper`` supplies batches of four-band DEM tiles, instance targets,
-and training-set normalization statistics to :class:`Trainer`. The resulting
-Mask R-CNN checkpoint preserves those statistics because deployment must
-normalize inference tiles in exactly the same way.
-
-``VetoDatasetWrapper`` and :class:`VetoTrainer` form the second training
-stage. They load candidate/context samples generated from Mask R-CNN
-predictions, train :class:`modelling.Veto.Vetoer`, and save its weights with
-the corresponding normalization statistics for the deployment veto stage.
+Both save normalisation stats in the checkpoint, because inference must normalise tiles the same way.
 """
 
 from pathlib import Path
@@ -28,7 +18,7 @@ from scd.modelling.veto import Vetoer
 from scd.utils.datasets import DatasetWrapper, VetoDatasetWrapper
 from scd.utils.training import FP_GRID, RECALL_GRID, evaluate_maskrcnn_metrics, build_staged_optimizer, apply_training_stage, set_stage_progress, val_loss
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = Path(__file__).resolve().parents[3]
 
 def convnext_param_groups(
     model,
@@ -36,8 +26,6 @@ def convnext_param_groups(
     head_lr,
     decay=0.9,
     weight_decay=0.1):
-    if model.backbone_name != "convnextv2_tiny":
-        raise ValueError("ConvNeXt parameter groups require backbone_name='convnextv2_tiny'")
 
     backbone = model.model.backbone.body
     layers = [
@@ -89,53 +77,36 @@ def convnext_param_groups(
     return list(groups.values())
 
 class Trainer():
-    """Train the Mask R-CNN detector from tiled ``.npz`` training data.
-
-    The dataset wrapper owns splitting, metadata analysis, normalization, and
-    batch collation. This class owns the optimization loop, validation
-    metrics, staged unfreezing, early stopping, and checkpoint packaging.
-    Methods that create folds all eventually call :meth:`train_fold`, so the
-    checkpoint and metric format stays consistent across training strategies.
-    """
+    """Trains the Mask R-CNN detector from .npz tiles."""
 
     def __init__(
         self,
         root,
         device,
         pretrained_encoder=None,
-        backbone_name="resnet50",
         staged=False,
         image_size=800,
-        upgrade_heads=False,
         seed=42):
 
-        """Create a trainer and connect it to a dataset wrapper.
-
-        Parameters
-        ----------
-        root : str or pathlib.Path
-            Directory of detector-training ``.npz`` tiles.
-        device : str
-            Device used for model training and batch placement.
-        staged : bool, default=False
-            Use staged learning rates instead of scratch-training schedule.
-        seed : int, default=42
-            Random seed for reproducibility.
+        """root: directory of .npz training tiles.
+        device: training device, as a string.
+        pretrained_encoder: optional ConvNeXt V2 encoder state dict.
+        staged: unfreeze the backbone in stages instead of training end to end.
+        image_size: detector input size in pixels.
+        seed: seed for the split, PyTorch and NumPy.
         """
 
         self.root = root
         self.dset = DatasetWrapper(root, seed)
         self.device = device
         self.pretrained_encoder = pretrained_encoder
-        self.backbone_name = backbone_name
         self.staged = staged
-        self.upgrade_heads = upgrade_heads
         self.image_size = image_size
         self.set_seed(seed)
 
     @staticmethod
     def set_seed(seed):
-        """Seed PyTorch and NumPy, including all visible CUDA devices."""
+        """Seed PyTorch, CUDA and NumPy."""
         torch.manual_seed(seed)
         np.random.seed(seed)
         if torch.cuda.is_available():
@@ -143,9 +114,7 @@ class Trainer():
 
     def build_model(self):
         return MaskRCNN(
-            backbone_name=self.backbone_name,
             staged=self.staged,
-            upgrade_heads=self.upgrade_heads,
             image_size=self.image_size)
 
     def build_optimizer(self, model, epochs, backbone_lr, head_lr):
@@ -156,34 +125,17 @@ class Trainer():
 
         model.requires_grad_(True)
 
-        if self.backbone_name == "convnextv2_tiny" and self.pretrained_encoder is not None:
-            optimizer = torch.optim.AdamW(convnext_param_groups(
-                model, backbone_lr=backbone_lr, head_lr=head_lr, decay=0.8, weight_decay=0.1))
-            warm = 5
-            warmup = torch.optim.lr_scheduler.LinearLR(optimizer, start_factor=0.01, total_iters=warm)
-            cosine = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs - warm, eta_min=1e-6)
-            scheduler = torch.optim.lr_scheduler.SequentialLR(optimizer, [warmup, cosine], milestones=[warm])
-            return optimizer, scheduler
-
-        optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=1e-4)
-        scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs, eta_min=1e-6)
+        optimizer = torch.optim.AdamW(convnext_param_groups(
+            model, backbone_lr=backbone_lr, head_lr=head_lr, decay=0.8, weight_decay=0.1))
+        warm = 5
+        warmup = torch.optim.lr_scheduler.LinearLR(optimizer, start_factor=0.01, total_iters=warm)
+        cosine = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs - warm, eta_min=1e-6)
+        scheduler = torch.optim.lr_scheduler.SequentialLR(optimizer, [warmup, cosine], milestones=[warm])
         return optimizer, scheduler
 
     def report_lrs(self, optimizer):
-        """Return a dictionary of learning rates for each parameter group."""
+        """Return the learning rate of each parameter group."""
         return {f"group_{i}": param_group["lr"] for i, param_group in enumerate(optimizer.param_groups)}
-
-    def save_paths(self, train_loader, val_loader, run, folded_out_region):
-        """Save the training and validation paths for reproducibility."""
-        train_loader.dataset.save_paths(
-            run=run,
-            name="train",
-            folded_out_region=folded_out_region)
-
-        val_loader.dataset.save_paths(
-            run=run,
-            name="val",
-            folded_out_region=folded_out_region)
 
     def populate_model(self, model):
         encoder_path = Path(self.pretrained_encoder)
@@ -193,16 +145,14 @@ class Trainer():
         
         encoder_state = torch.load(encoder_path, map_location="cpu", weights_only=True)
 
-        if self.backbone_name == "convnextv2_tiny":
-            model.model.backbone.body.load_state_dict(encoder_state, strict=True)
-        else:
-            model.model.backbone.load_state_dict(encoder_state, strict=True)
+        model.model.backbone.body.load_state_dict(encoder_state, strict=True)
+
 
         print(f"Loaded pretrained backbone from {encoder_path}")
         return model
 
     def summarise(self, model, train_loader, val_loader):
-        """Print a summary of the model architecture and parameter counts."""
+        """Print the dataset sizes and a model summary."""
 
         print(f"Training on {len(train_loader.dataset)} samples, validating on {len(val_loader.dataset)} samples.")
         print(f"Training device: {self.device}; batches per epoch: {len(train_loader)}.", flush=True)
@@ -235,40 +185,16 @@ class Trainer():
         backbone_lr=1e-4,
         head_lr=1e-3):
 
-        """Train and validate one detector split.
+        """Train and validate one split, saving metrics and the checkpoint with the best mask AP50.
 
-        ``DatasetWrapper.get_loaders`` determines whether this is a geographic
-        holdout or a random split, then returns augmented training batches and
-        non-augmented validation batches using statistics computed from the
-        training paths only. The best validation-loss state is saved together
-        with those statistics so the checkpoint can be consumed by
-        ``deployment.Deployer``.
+        folded_out_region: region held out for validation. With random_train, it is excluded entirely instead.
+        epochs: maximum epochs. Unstaged training stops after 50 epochs without improvement.
+        out_path: output directory.
+        random_train: use a random split instead of a region holdout.
+        test_size: validation fraction for a random split.
+        backbone_lr, head_lr: base learning rates for unstaged training. Backbone rates decay towards the stem.
 
-        Parameters
-        ----------
-        folded_out_region : str or None
-            Region excluded from training for a geographic holdout.
-        epochs : int, default=120
-            Maximum number of epochs.
-        batch_size : int, default=8
-            Number of tiles per optimization batch.
-        num_workers : int, default=4
-            Number of data-loading worker processes.
-        backbone_lr, head_lr : float
-            Base learning rates shared by both pretrained-encoder fine-tuning
-            paths; each backbone retains its own parameter-group construction.
-        out_path : pathlib.Path
-            Directory for metrics, distributions, and the checkpoint.
-        random_train : bool, default=False
-            Request the random 80/20 split instead of a region holdout.
-        exclude_region : str or None
-            Retained for compatibility; the split is controlled by
-            ``folded_out_region``.
-
-        Returns
-        -------
-        tuple
-            The metric dictionary and the best model state dictionary.
+        Returns (metrics, best state dict).
         """
         train_loader, val_loader = self.dset.get_loaders(
             folded_out_region,
@@ -281,9 +207,6 @@ class Trainer():
         train_loader.dataset.record_stats = False
         train_loader.dataset.return_diagnostics = True
         val_loader.dataset.record_stats = False
-
-        # save the training and validation paths for reproducibility and validity checks
-        self.save_paths(train_loader, val_loader, run, folded_out_region)
 
         # build the model
         model = self.build_model()
@@ -514,12 +437,10 @@ class Trainer():
 
         return results, best_state 
 
-    def LORO_CV(self, regions, out_path, epochs=50, batch_size=8, num_workers=4, run=None):
-        """Run :meth:`train_fold` once for each held-out region.
+    def LORO_CV(self, regions, out_path, epochs=120, batch_size=8, num_workers=4, run=None):
+        """Leave-one-region-out: run train_fold once per region.
 
-        Each fold receives its own directory and checkpoint. A compressed
-        aggregate archive is written at ``out_path/LORO_CV_results.npz``;
-        this method itself returns no value.
+        Each fold is saved to out_path/fold_<region>, with all results in LORO_CV_results.npz.
         """
         results = {}
         for region in regions: # where region is the region being folded out.
@@ -540,19 +461,14 @@ class Trainer():
     def random_split(
         self,
         out_path,
-        epochs=50,
+        epochs=120,
         batch_size=8,
         exclude_region=None,
         test_size=0.2,
         num_workers=4,
         run=None
     ):
-        """Train one reproducible random 80/20 split.
-
-        The split is delegated to :class:`DatasetWrapper`, and all outputs are
-        placed below ``out_path/random_split``. The additional
-        ``random_split_results.npz`` archive contains the fold metrics.
-        """
+        """Train on one random split, saving to out_path/random_split. exclude_region is left out of both sets."""
         fold_out_path = out_path / "random_split"
         fold_out_path.mkdir(parents=True, exist_ok=True)
 
@@ -572,27 +488,22 @@ class Trainer():
         self.save_model(state, fold_out_path, exclude_region)
 
     def save_model(self, state, out_path, folded_out_region):
-        """Save detector weights with normalization metadata for deployment."""
+        """Save detector weights, normalisation stats and split paths to MaskRCNN.pt."""
         out = {'model_state_dict': state, 
                'norm_stats': self.dset.normalization_stats,
-               'folded_out_region': folded_out_region,
-               'backbone_name': self.backbone_name,
-               'upgrade_heads': self.upgrade_heads}
+               'train_paths': [str(p) for p in self.dset.train_paths],
+               'val_paths': [str(p) for p in self.dset.val_paths],
+               'folded_out_region': folded_out_region}
 
         torch.save(out, out_path / f"MaskRCNN.pt")
 
 class VetoTrainer():
-    """Train the classifier that filters detector candidates.
-
-    ``VetoDatasetWrapper`` partitions candidate samples, estimates statistics
-    from the training partition, and returns batches shaped for
-    :class:`modelling.Veto.Vetoer`. The saved ``Vetoer.pt`` checkpoint stores
-    both the classifier state and those statistics, matching the structure
-    expected by ``deployment.Deployer``.
-    """
+    """Trains the veto classifier that filters detector candidates."""
 
     def __init__(self, root, device, encoder):
-        """Create a veto trainer connected to candidate-level training data."""
+        """root: directory of candidate .npz files.
+        encoder: path to a pretrained ViT encoder state dict.
+        """
 
         self.root = root
         self.dset = VetoDatasetWrapper(root)
@@ -602,25 +513,20 @@ class VetoTrainer():
 
     @staticmethod
     def set_seed(seed):
-        """Seed PyTorch and NumPy, including all visible CUDA devices."""
+        """Seed PyTorch, CUDA and NumPy."""
         torch.manual_seed(seed)
         np.random.seed(seed)
         if torch.cuda.is_available():
             torch.cuda.manual_seed_all(seed)
 
-    def train(self, folded_out_region, epochs, batch_size, out_path, veto_threshold=0.5, resume_from=None, resume=None):
-        """Train, validate, and save the candidate veto classifier.
+    def train(self, folded_out_region, epochs, batch_size, out_path, veto_threshold=0.5, resume=None):
+        """Train the veto classifier and save the model with the best average precision.
 
-        The wrapper supplies context images, candidate masks, scalar features,
-        and binary labels. Validation predictions are thresholded only for
-        reporting metrics; optimization uses the raw logits and
-        ``BCEWithLogitsLoss``. The best validation-loss state is saved with
-        normalization metadata for inference.
+        folded_out_region: region held out for validation, or None for a random 80/20 split.
+        veto_threshold: only used for the reported accuracy, precision, recall and F1.
+        resume: Vetoer_checkpoint.pt to continue from, starting at the epoch after it was saved. epochs is the total, not the number to add.
 
-        Returns
-        -------
-        dict
-            Per-epoch loss, accuracy, precision, recall, and F1 histories.
+        Returns per-epoch metrics.
         """
 
         random_train = folded_out_region is None
@@ -639,29 +545,22 @@ class VetoTrainer():
         optimizer = torch.optim.Adam(model.parameters(), lr=1e-5, weight_decay=1e-4)
         scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs, eta_min=1e-7)
 
+        start_epoch, best_ap, best_epoch, best_state = 0, -1.0, 0, None
+
         if resume is not None:
-            checkpoint = torch.load(resume, map_location='cuda')
-            required_keys = {
-                "state",
-                "optimizer_state",
-                "scheduler_state",
-            }
-            missing_keys = required_keys.difference(checkpoint)
-            if missing_keys:
-                missing = ", ".join(sorted(missing_keys))
-                raise ValueError(f"Checkpoint is missing required state: {missing}")
-    
-            start_epoch = resume_from
-            if start_epoch >= epochs:
-                raise ValueError(
-                    f"Checkpoint is at epoch {start_epoch}; --epochs must be greater "
-                    "to continue training."
-                )
+            checkpoint = torch.load(resume, map_location=self.device)
+            if checkpoint["folded_out_region"] != folded_out_region:
+                raise ValueError(f"Checkpoint held out {checkpoint['folded_out_region']}, but this run holds out {folded_out_region}.")
             model.load_state_dict(checkpoint["state"])
             optimizer.load_state_dict(checkpoint["optimizer_state"])
             scheduler.load_state_dict(checkpoint["scheduler_state"])
-    
-            print(f"Resuming from epoch {start_epoch} using {resume}")
+            scheduler.T_max = epochs # loading restores the old T_max, so reset it in case epochs has changed
+
+            start_epoch = scheduler.last_epoch # the scheduler steps once per epoch
+            if start_epoch >= epochs:
+                raise ValueError(f"Checkpoint is at epoch {start_epoch}, so epochs must be greater to continue training.")
+            best_ap, best_epoch, best_state = checkpoint.get("best_ap", -1.0), start_epoch, copy.deepcopy(model.state_dict())
+            print(f"Resuming after epoch {start_epoch} using {resume}")
 
         train_losses = []
         val_losses = []
@@ -670,13 +569,11 @@ class VetoTrainer():
         recalls = []
         f1s = []
         aps = []
-        best_ap, best_epoch = -1.0, 0
-        best_state = None
         patience = 20
         bad_epochs = 0
 
         print("Starting training...", flush=True)
-        for epoch in range(epochs):
+        for epoch in range(start_epoch, epochs):
 
             model.train()
             train_loss = 0.0
@@ -758,7 +655,7 @@ class VetoTrainer():
                 print(f"New best model at epoch {best_epoch} with AP={best_ap:.4f}")
                 opt_state = copy.deepcopy(optimizer.state_dict())
                 sched_state = copy.deepcopy(scheduler.state_dict())
-                self.save_checkpoint(best_state, out_path, opt_state, sched_state, folded_out_region)
+                self.save_checkpoint(best_state, out_path, opt_state, sched_state, folded_out_region, best_ap)
             else:
                 bad_epochs += 1
 
@@ -781,7 +678,7 @@ class VetoTrainer():
         return results
 
     def save_model(self, state, out_path, folded_out_region):
-        """Save veto weights with normalization and fold metadata."""
+        """Save veto weights and normalisation stats to Vetoer.pt."""
         print('saving model...')
         norm_stats = self.dset.normalization_stats
         out = {'state': state,
@@ -794,14 +691,15 @@ class VetoTrainer():
 
         return
 
-    def save_checkpoint(self, state, out_path, opt_state, sched_state, folded_out_region):
-        """Save veto weights with normalization and fold metadata."""
+    def save_checkpoint(self, state, out_path, opt_state, sched_state, folded_out_region, best_ap):
+        """Save veto weights, normalisation stats, optimiser and scheduler to Vetoer_checkpoint.pt."""
         print('saving checkpoint...')
         norm_stats = self.dset.normalization_stats
         out = {'state': state,
                'norm_stats': norm_stats,
                'optimizer_state': opt_state,
                'scheduler_state': sched_state,
+               'best_ap': float(best_ap),
                'folded_out_region': folded_out_region}
 
         torch.save(out, out_path / f"Vetoer_checkpoint.pt")
