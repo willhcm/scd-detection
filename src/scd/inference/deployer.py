@@ -757,7 +757,7 @@ class ResPredictor():
             make = lambda y: self._make_row_strip(dem_source, y, x_positions, tile_w_m, resolution)
 
             with torch.inference_mode():
-                    for y0, (strip, strip_minx) in opt.prefetch(make, y_positions):
+                    for y0, (strip, strip_minx) in prefetch(make, y_positions):
                         _, strip_row0 = ~transform * (x_positions[0], y0 + tile_w_m)
                         advance_band(int(round(strip_row0)))
 

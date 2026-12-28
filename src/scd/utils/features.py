@@ -3,7 +3,7 @@ from scipy.ndimage import gaussian_filter, laplace, sobel
 import pyproj
 from scipy.ndimage import distance_transform_edt
 from skimage.measure import perimeter
-from scd.modelling.pretraining import _prepared_tile_resolution
+
 
 VETO_SCALAR_NAMES = (
     "candidate_mean_slope",
@@ -14,6 +14,10 @@ VETO_SCALAR_NAMES = (
 
 VETO_BAND_INDEX = {"DEM": 0, "SLOPE": 1, "RR": 2, "LAPLACE": 3, "MASK": 4}
 DEFAULT_FEATURES = ["DEM", "DEM_SLOPE", "RR", "LAPLACE"]
+
+def _prepared_tile_resolution(archive):
+    return float(archive["res"])
+
 
 def dem_slope(dem):
     sx = sobel(dem, axis=0)
