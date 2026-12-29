@@ -101,13 +101,14 @@ class Vetoer(nn.Module):
             nn.Linear(2 * dim, 128),
             nn.GELU(),
             nn.Linear(128, n_regions))
+        
         self.pool = MaskAttnPool(dim)
 
     def forward(self, local, local_mask, broad, scalar_features, lam=0.05):
         local_map = self.film(self.encoder(local), scalar_features, local_mask)
         broad_map = self.encoder(broad)
 
-    z = torch.cat([self.pool(local_map, local_mask), broad_map.mean((2, 3))], dim=1)
+        z = torch.cat([self.pool(local_map, local_mask), broad_map.mean((2, 3))], dim=1)
 
         logits = self.classifier(z)
         region = self.region_head(GradReverse.apply(z, lam))
