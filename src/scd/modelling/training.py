@@ -19,7 +19,7 @@ from scd.utils.datasets import DatasetWrapper, VetoDatasetWrapper
 from scd.utils.training import FP_GRID, RECALL_GRID, evaluate_maskrcnn_metrics, build_staged_optimizer, apply_training_stage, set_stage_progress, val_loss, convnext_param_groups
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-
+FREEZE_EPOCHS = 3
 
 class Trainer():
     """Trains the Mask R-CNN detector from .npz tiles."""
@@ -121,13 +121,13 @@ class Trainer():
         self,
         folded_out_region,
         epochs=120,
-        batch_size=8,
+        batch_size=16,
         out_path=None,
         random_train=False,
         test_size=0.2,
         num_workers=12,
-        backbone_lr=1e-4,
-        head_lr=1e-3):
+        backbone_lr=1e-5,
+        head_lr=1e-4):
 
         """Train and validate one split, saving metrics and the checkpoint with the best mask AP50.
 
@@ -210,6 +210,17 @@ class Trainer():
 
                 stage_begin = stage_start[current_stage]
                 stage_finish = stage_end[current_stage]
+
+            if not model.staged:
+                if epoch < FREEZE_EPOCHS:
+                    # Freeze the backbone
+                    for param in model.backbone.parameters():
+                        param.requires_grad = False
+                elif epoch == FREEZE_EPOCHS:
+                    # Unfreeze the backbone
+                    for param in model.backbone.parameters():
+                        param.requires_grad = True
+                    optimizer, scheduler = self.build_optimizer(model, epochs - epoch, backbone_lr, head_lr)
 
             model.train()
             train_loss = 0.0

@@ -13,7 +13,7 @@ def main(
     run,
     folded_out_regions=None,
     epochs=120,
-    batch_size=8,
+    batch_size=16,
     pretrained_encoder=None,
     LORO_CV=False,
     random_split=False,
@@ -79,7 +79,7 @@ if __name__ == "__main__":
     parser.add_argument("--root", type=str, required=True, help="Directory of .npz training tiles.")
     parser.add_argument("--folded_out_regions", nargs="+", default=[], help="Regions to hold out. Required unless --random_split, where the first one is excluded entirely.")
     parser.add_argument("--epochs", type=int, default=120, help="Maximum number of training epochs.")
-    parser.add_argument("--batch_size", type=int, default=8, help="Tiles per batch.")
+    parser.add_argument("--batch_size", type=int, default=16, help="Tiles per batch.")
     parser.add_argument("--workers", type=int, default=12, help="DataLoader worker processes.")
     parser.add_argument("--run", type=str, required=True, help="Run name. Outputs go to results/training/<run>.")
     parser.add_argument("--seed", type=int, default=42, help="Random seed.")
