@@ -5,6 +5,7 @@ Both save normalisation stats in the checkpoint, because inference must normalis
 
 from pathlib import Path
 import copy
+import math
 
 from sklearn.metrics import average_precision_score
 from torchinfo import summary
@@ -19,7 +20,8 @@ from scd.utils.datasets import DatasetWrapper, VetoDatasetWrapper
 from scd.utils.training import FP_GRID, RECALL_GRID, evaluate_maskrcnn_metrics, build_staged_optimizer, apply_training_stage, set_stage_progress, val_loss, convnext_param_groups
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-FREEZE_EPOCHS = 3
+FREEZE_EPOCHS = 5
+HEAD_WARMUP = 5
 
 class Trainer():
     """Trains the Mask R-CNN detector from .npz tiles."""
@@ -68,14 +70,38 @@ class Trainer():
             apply_training_stage(model, optimizer, 1)
             return optimizer, None
 
+        # only freeze the ConvNeXt body, the FPN is untrained so it goes with the heads
+        model.requires_grad_(True)
+        model.model.backbone.body.requires_grad_(False)
+
+        optimizer = torch.optim.AdamW(convnext_param_groups(
+            model, backbone_lr=backbone_lr, head_lr=head_lr, decay=0.8, weight_decay=0.1))
+        scheduler = torch.optim.lr_scheduler.LinearLR(
+            optimizer, start_factor=1/3, total_iters=HEAD_WARMUP)
+        return optimizer, scheduler
+
+    def build_second_optimizer(self, model, epochs, backbone_lr, head_lr):
         model.requires_grad_(True)
 
         optimizer = torch.optim.AdamW(convnext_param_groups(
             model, backbone_lr=backbone_lr, head_lr=head_lr, decay=0.8, weight_decay=0.1))
-        warm = 5
-        warmup = torch.optim.lr_scheduler.LinearLR(optimizer, start_factor=0.01, total_iters=warm)
-        cosine = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs - warm, eta_min=1e-6)
-        scheduler = torch.optim.lr_scheduler.SequentialLR(optimizer, [warmup, cosine], milestones=[warm])
+
+        warm = 3
+        min_factor = 0.01
+        body_ids = {id(p) for p in model.model.backbone.body.parameters()}
+
+        def lr_lambda(is_body):
+            def factor(epoch):
+                if epoch < warm:
+                    # body ramps from 1/3, heads hold
+                    return (1 + 2 * epoch / warm) / 3 if is_body else 1.0
+                t = (epoch - warm) / max(1, epochs - warm)
+                return min_factor + (1 - min_factor) * 0.5 * (1 + math.cos(math.pi * t))
+            return factor
+
+        scheduler = torch.optim.lr_scheduler.LambdaLR(
+            optimizer,
+            [lr_lambda(id(g["params"][0]) in body_ids) for g in optimizer.param_groups])
         return optimizer, scheduler
 
     def report_lrs(self, optimizer):
@@ -211,16 +237,8 @@ class Trainer():
                 stage_begin = stage_start[current_stage]
                 stage_finish = stage_end[current_stage]
 
-            if not model.staged:
-                if epoch < FREEZE_EPOCHS:
-                    # Freeze the backbone
-                    for param in model.model.backbone.parameters():
-                        param.requires_grad = False
-                elif epoch == FREEZE_EPOCHS:
-                    # Unfreeze the backbone
-                    for param in model.model.backbone.parameters():
-                        param.requires_grad = True
-                    optimizer, scheduler = self.build_optimizer(model, epochs - epoch, backbone_lr, head_lr)
+            if not model.staged and epoch == FREEZE_EPOCHS:
+                optimizer, scheduler = self.build_second_optimizer(model, epochs - epoch, backbone_lr, head_lr)
 
             model.train()
             train_loss = 0.0

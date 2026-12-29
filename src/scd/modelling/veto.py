@@ -102,7 +102,6 @@ class Vetoer(nn.Module):
         region = self.region_head(GradReverse.apply(z, lam))
         return logits, region
 
-# AI assistance in handling shapes and channels for VetoDataset
 class VetoDataset(Dataset):
     """Loads candidate .npz files as (context, candidate, candidate_mask, scalars, label, region). Label 1 is retain, 0 is reject."""
 
