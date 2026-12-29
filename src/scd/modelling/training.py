@@ -214,11 +214,11 @@ class Trainer():
             if not model.staged:
                 if epoch < FREEZE_EPOCHS:
                     # Freeze the backbone
-                    for param in model.backbone.parameters():
+                    for param in model.model.backbone.parameters():
                         param.requires_grad = False
                 elif epoch == FREEZE_EPOCHS:
                     # Unfreeze the backbone
-                    for param in model.backbone.parameters():
+                    for param in model.model.backbone.parameters():
                         param.requires_grad = True
                     optimizer, scheduler = self.build_optimizer(model, epochs - epoch, backbone_lr, head_lr)
 
