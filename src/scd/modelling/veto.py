@@ -11,6 +11,23 @@ from scd.modelling.vit import ViTEncoder
 
 _BANDS_TO_LOAD = ['DEM', 'SLOPE', 'RR', 'LAPLACE']
 
+class MaskAttnPool(nn.Module):
+    def __init__(self, dim, floor=1e-4):
+        super().__init__()
+        self.floor = floor
+        self.score = nn.Conv2d(dim, 1, 1)
+        nn.init.zeros_(self.score.weight)
+        nn.init.zeros_(self.score.bias)
+
+    def forward(self, feats, mask):
+        if mask.ndim == 3:
+            mask = mask.unsqueeze(1)
+        mask = F.interpolate(mask.float(), size=feats.shape[-2:], mode="area")
+
+        logits = self.score(feats) + mask.clamp_min(self.floor).log()
+        attn = logits.flatten(2).softmax(-1)
+        return (feats.flatten(2) * attn).sum(-1)
+
 class GradReverse(torch.autograd.Function):
     @staticmethod
     def forward(ctx, x, lam):
@@ -84,19 +101,13 @@ class Vetoer(nn.Module):
             nn.Linear(2 * dim, 128),
             nn.GELU(),
             nn.Linear(128, n_regions))
-
-    @staticmethod
-    def mask_weighted_pool(features, mask):
-        if mask.ndim == 3:
-            mask = mask.unsqueeze(1)
-        mask = F.interpolate(mask.float(), size=features.shape[-2:], mode="area")
-        return (features * mask).sum((2, 3)) / mask.sum((2, 3)).clamp_min(1e-6)
+        self.pool = MaskAttnPool(dim)
 
     def forward(self, local, local_mask, broad, scalar_features, lam=0.05):
         local_map = self.film(self.encoder(local), scalar_features, local_mask)
         broad_map = self.encoder(broad)
 
-        z = torch.cat([self.mask_weighted_pool(local_map, local_mask), broad_map.mean((2, 3))], dim=1)
+    z = torch.cat([self.pool(local_map, local_mask), broad_map.mean((2, 3))], dim=1)
 
         logits = self.classifier(z)
         region = self.region_head(GradReverse.apply(z, lam))
