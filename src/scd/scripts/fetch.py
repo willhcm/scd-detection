@@ -4,7 +4,15 @@ import os
 
 from scd.utils.copernicus import Cop30Loader
 
-def parse_zones(text):
+def parse_zones(text: str) -> list[int]:
+    """Expand comma-separated UTM zones and inclusive ranges.
+
+    Args:
+        text: Zone list such as ``"38-40,42"``.
+
+    Returns:
+        Parsed UTM zone numbers.
+    """
     zones = []
     for part in text.split(","):
         if "-" in part:
@@ -44,7 +52,8 @@ def main():
 
     loader = Cop30Loader(args.tiles, workers=args.workers)
 
-    def zone_epsg(z):
+    def zone_epsg(z: int) -> str:
+        """Return the EPSG identifier for a zone in the selected hemisphere."""
         return f"EPSG:{epsg_prefix}{z:02d}"
 
     # Find unique tiles across all requested zones

@@ -3,6 +3,8 @@ import torch # pyright: ignore[reportMissingImports]
 from collections import defaultdict
 import math
 import sys
+from collections.abc import Sequence
+from typing import Any
 import torch.nn as nn # pyright: ignore[reportMissingImports]
 from pathlib import Path
 from torch.nn.modules.batchnorm import _BatchNorm # pyright: ignore[reportMissingImports]
@@ -72,11 +74,30 @@ STAGE_LRS = {
     }
 }
 
-def collate_fn(batch):
-    """Keep images and targets as tuples, since each tile has a different number of instances."""
+def collate_fn(
+    batch: Sequence[tuple[torch.Tensor, dict[str, torch.Tensor]]]) -> tuple[tuple[torch.Tensor, ...], tuple[dict[str, torch.Tensor], ...]]:
+    """Keep variable-size images and targets as tuples.
+
+    Args:
+        batch: Image and target pairs from the dataset.
+
+    Returns:
+        Tuple of images and tuple of corresponding targets.
+    """
     return tuple(zip(*batch))
 
-def object_f1_from_boxes(pred_boxes, gt_boxes, iou_thresh=0.5):
+def object_f1_from_boxes(
+    pred_boxes: torch.Tensor, gt_boxes: torch.Tensor, iou_thresh: float = 0.5) -> tuple[int, int, int]:
+    """Count true, false-positive, and false-negative box matches.
+
+    Args:
+        pred_boxes: Predicted bounding boxes.
+        gt_boxes: Ground-truth bounding boxes.
+        iou_thresh: Minimum IoU required for a match.
+
+    Returns:
+        True-positive, false-positive, and false-negative counts.
+    """
     n_pred, n_gt = len(pred_boxes), len(gt_boxes)
     if n_pred == 0 or n_gt == 0:
         return 0, n_pred, n_gt
@@ -94,7 +115,17 @@ def object_f1_from_boxes(pred_boxes, gt_boxes, iou_thresh=0.5):
 
     return tp, n_pred - tp, n_gt - tp
 
-def merge_masks(masks, h, w):
+def merge_masks(masks: torch.Tensor, h: int, w: int) -> torch.Tensor:
+    """Combine instance masks into one binary mask.
+
+    Args:
+        masks: Boolean instance masks.
+        h: Output mask height.
+        w: Output mask width.
+
+    Returns:
+        Union mask, or an all-false mask when no instances are present.
+    """
     # union of instance masks -> single binary mask
     if masks.shape[0] == 0:
         return torch.zeros((h, w), dtype=torch.bool)
@@ -105,8 +136,23 @@ _MASK_AP_BYTE_POPCOUNT = np.unpackbits(np.arange(256, dtype=np.uint8)[:, None], 
 FP_GRID = np.linspace(0, 5, 51) # false positives per image
 RECALL_GRID = np.linspace(0, 1, 101)
 
-def detection_curves(scores, hits, n_gt, n_images):
-    """AP, FROC (recall at fixed FP/image) and PR (precision at fixed recall)."""
+def detection_curves(
+    scores: Sequence[float] | np.ndarray,
+    hits: Sequence[bool] | np.ndarray,
+    n_gt: int,
+    n_images: int) -> tuple[float, np.ndarray, np.ndarray]:
+    """Calculate AP, FROC recall, and precision at fixed recall.
+
+    Args:
+        scores: Prediction scores in descending or arbitrary order.
+        hits: Whether each prediction is a true positive.
+        n_gt: Number of ground-truth objects.
+        n_images: Number of evaluated images.
+
+    Returns:
+        Mean AP-style precision, recall at fixed FP/image, and precision at
+        fixed recall.
+    """
     if n_gt == 0 or len(scores) == 0:
         return 0.0, np.zeros_like(FP_GRID), np.zeros_like(RECALL_GRID)
 
@@ -130,7 +176,24 @@ def detection_curves(scores, hits, n_gt, n_images):
     return float(pr.mean()), froc, pr
 
 
-def evaluate_maskrcnn_metrics(model, val_loader, device, mask_thresh=0.5, score_thresh=0.5):
+def evaluate_maskrcnn_metrics(
+    model: nn.Module,
+    val_loader: torch.utils.data.DataLoader,
+    device: str | torch.device,
+    mask_thresh: float = 0.5,
+    score_thresh: float = 0.5) -> dict[str, Any]:
+    """Evaluate object- and pixel-level detector metrics.
+
+    Args:
+        model: Detector or segmentation model to evaluate.
+        val_loader: Validation batches of images and targets.
+        device: Device used for metric computation.
+        mask_thresh: Probability threshold used to binarize predicted masks.
+        score_thresh: Minimum prediction score included in thresholded metrics.
+
+    Returns:
+        Metric scalars and the sampled FROC/precision-recall curves.
+    """
     model.eval()
     non_blocking = torch.device(device).type == "cuda"
 
@@ -227,8 +290,17 @@ def evaluate_maskrcnn_metrics(model, val_loader, device, mask_thresh=0.5, score_
         "froc_recall": froc,
         "pr_precision": pr}
 
-def build_staged_optimizer(model, weight_decay=1e-4):
-    """AdamW with one named parameter group per model part, so each can have its own learning rate."""
+def build_staged_optimizer(
+    model: nn.Module, weight_decay: float = 1e-4) -> torch.optim.AdamW:
+    """Build AdamW groups for the detector's staged learning-rate schedule.
+
+    Args:
+        model: Detector exposing named backbone and head modules.
+        weight_decay: Weight decay applied by AdamW.
+
+    Returns:
+        Optimizer with one parameter group per model component.
+    """
     stage_modules = model.backbone_stage_modules()
     return torch.optim.AdamW(
         [
@@ -301,8 +373,18 @@ def build_staged_optimizer(model, weight_decay=1e-4):
         weight_decay=weight_decay,
     )
 
-def apply_training_stage(model, optimizer, stage):
-    """Freeze layers and set learning rates for a training stage (1-5)."""
+def apply_training_stage(
+    model: Any, optimizer: torch.optim.Optimizer, stage: int) -> None:
+    """Freeze layers and set learning rates for a training stage.
+
+    Args:
+        model: Model exposing ``set_training_stage``.
+        optimizer: Optimizer containing named parameter groups.
+        stage: Stage number from one through five.
+
+    Returns:
+        None.
+    """
     model.set_training_stage(stage)
 
     lrs = STAGE_LRS[stage]
@@ -328,11 +410,22 @@ _NOISY = (_BatchNorm, nn.Dropout, nn.MultiheadAttention, DropPath)
 
 
 @torch.no_grad()
-def val_loss(model, loader, device):
+def val_loss(
+    model: nn.Module,
+    loader: torch.utils.data.DataLoader,
+    device: str | torch.device) -> tuple[float, dict[str, float]]:
     """Validation loss, computed in train mode so the detector returns losses.
 
     BatchNorm, dropout and drop path are switched to eval so validation
     doesn't touch running stats or add noise.
+
+    Args:
+        model: Model whose validation losses are measured.
+        loader: Validation data loader.
+        device: Device used for model inputs.
+
+    Returns:
+        Mean validation loss and its named components.
     """
     device = torch.device(device)
     non_blocking = device.type == "cuda"
@@ -374,7 +467,19 @@ def val_loss(model, loader, device):
     return total / n, {k: v / n for k, v in parts.items()}
 
 
-def stage_lr(stage, name, frac, final_scale=0.1):
+def stage_lr(
+    stage: int, name: str, frac: float, final_scale: float = 0.1) -> float:
+    """Interpolate a parameter group's learning rate within a stage.
+
+    Args:
+        stage: Current training stage.
+        name: Named optimizer parameter group.
+        frac: Progress through the stage, from zero to one.
+        final_scale: Fraction of the starting rate used at the final stage end.
+
+    Returns:
+        Learning rate for the requested stage progress.
+    """
     start = STAGE_LRS[stage][name]
     if start == 0.0:
         return 0.0
@@ -383,17 +488,40 @@ def stage_lr(stage, name, frac, final_scale=0.1):
     return end + (start - end) * 0.5 * (1 + math.cos(math.pi * frac))
 
 
-def set_stage_progress(optimizer, stage, frac):
+def set_stage_progress(
+    optimizer: torch.optim.Optimizer, stage: int, frac: float) -> None:
+    """Update optimizer learning rates for fractional stage progress.
+
+    Args:
+        optimizer: Optimizer with named parameter groups.
+        stage: Current training stage.
+        frac: Progress through the stage, from zero to one.
+
+    Returns:
+        None.
+    """
     for group in optimizer.param_groups:
         group["lr"] = stage_lr(stage, group["name"], frac)
 
 
 def convnext_param_groups(
-    model,
-    backbone_lr,
-    head_lr,
-    decay=0.9,
-    weight_decay=0.1):
+    model: nn.Module,
+    backbone_lr: float,
+    head_lr: float,
+    decay: float = 0.9,
+    weight_decay: float = 0.1) -> list[dict[str, Any]]:
+    """Group trainable ConvNeXt parameters with layer-wise learning rates.
+
+    Args:
+        model: Model containing a ConvNeXt backbone and trainable heads.
+        backbone_lr: Base learning rate for backbone parameters.
+        head_lr: Learning rate for non-backbone parameters.
+        decay: Per-stage multiplier applied toward earlier backbone layers.
+        weight_decay: Decay for matrix-valued weights.
+
+    Returns:
+        Optimizer parameter groups.
+    """
 
     backbone = model.model.backbone.body
     layers = [

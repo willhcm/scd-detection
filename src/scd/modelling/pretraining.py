@@ -2,8 +2,11 @@ import json
 import re
 from pathlib import Path
 import random
+from collections.abc import Sequence
+from typing import Any
 
 import torch
+from torch import Tensor
 import numpy as np
 import rasterio
 from torch.utils.data import DataLoader
@@ -17,23 +20,45 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 LAYERS = ["DEM", "DEM_SLOPE", "RR", "LAPLACE"]
 PAD = 60 # 4 * sigma (15) for gaussian smoothing of RR
 
-def collate_images(batch):
+def collate_images(
+    batch: Sequence[tuple[Tensor, dict[str, Tensor]]]) -> tuple[Tensor, Tensor]:
+    """Stack pretraining images and their resolution targets.
+
+    Args:
+        batch: Image and target pairs from the dataset.
+
+    Returns:
+        Batched images and per-image resolution targets.
+    """
     # the labelled dataset returns (image, target); pretraining only needs image + resolution
     images = torch.stack([img for img, _ in batch])
     res = torch.stack([t["resolution"] for _, t in batch])
     return images, res
 
-def _prepared_tile_resolution(archive):
+def _prepared_tile_resolution(archive: np.lib.npyio.NpzFile) -> float:
+    """Read the resolution stored in a prepared tile."""
     return float(archive["res"])
 
-def _prepared_tile_values(archive):
+def _prepared_tile_values(
+    archive: np.lib.npyio.NpzFile) -> tuple[np.ndarray, float]:
+    """Read the image array and resolution from a prepared tile."""
     image_key = "data" if "data" in archive else "image"
     image = np.asarray(archive[image_key], dtype=np.float32)
     resolution = _prepared_tile_resolution(archive)
     return image, resolution
 
 
-def prepared_tile_paths(root, split=None):
+def prepared_tile_paths(
+    root: str | Path, split: str | None = None) -> list[Path]:
+    """Find prepared tile archives for a dataset root or split.
+
+    Args:
+        root: Prepared dataset directory.
+        split: Optional ``"train"`` or ``"val"`` subdirectory.
+
+    Returns:
+        Sorted paths to matching prepared tile archives.
+    """
     root = Path(root)
     if split not in (None, "train", "val"):
         raise ValueError(f"Unsupported prepared-tile split: {split}")
@@ -57,7 +82,8 @@ _TILE_PATH_PATTERN = re.compile(
 )
 
 
-def _tile_sampling_metadata(path):
+def _tile_sampling_metadata(path: str | Path) -> tuple[str, float]:
+    """Extract the region and resolution encoded in a tile filename."""
     match = _TILE_PATH_PATTERN.match(Path(path).stem)
     if match is None:
         raise ValueError(
@@ -67,7 +93,17 @@ def _tile_sampling_metadata(path):
     return match.group("region"), round(float(match.group("resolution")), 6)
 
 
-def build_weighted_sampler(dataset, num_samples=None):
+def build_weighted_sampler(
+    dataset: Any, num_samples: int | None = None) -> torch.utils.data.WeightedRandomSampler:
+    """Build weights balancing prepared tiles across region and resolution.
+
+    Args:
+        dataset: Prepared-tile dataset to sample from.
+        num_samples: Number of draws; defaults to dataset size.
+
+    Returns:
+        Weighted sampler for the requested number of draws.
+    """
     if not dataset.prepared_mode:
         raise ValueError("Weighted sampling is only available for prepared tiles")
     if not dataset.paths:
@@ -94,12 +130,22 @@ def build_weighted_sampler(dataset, num_samples=None):
 class DEMPretrainDataset(MaskRCNNDataset):
     def __init__(
         self,
-        paths,
-        norm_stats=None,
-        crop=512,
-        scale_range=(0.5, 2),
-        max_nodata=0.05,
-        augment=True):
+        paths: Sequence[str | Path],
+        norm_stats: dict[str, Any] | None = None,
+        crop: int = 512,
+        scale_range: tuple[float, float] = (0.5, 2),
+        max_nodata: float = 0.05,
+        augment: bool = True) -> None:
+        """Initialize prepared DEM tiles and their normalization statistics.
+
+        Args:
+            paths: Prepared tile paths.
+            norm_stats: Statistics estimated from training tiles.
+            crop: Crop width used by inherited augmentation behavior.
+            scale_range: Spatial scale range for augmentation.
+            max_nodata: Maximum permitted nodata fraction.
+            augment: Whether to apply spatial and resolution augmentation.
+        """
 
         self.crop = crop
         self.scale_range = scale_range
@@ -114,18 +160,30 @@ class DEMPretrainDataset(MaskRCNNDataset):
             )
         super().__init__(paths, norm_stats, augment=augment)
 
-    def __len__(self):
+    def __len__(self) -> int:
+        """Return the number of prepared tiles."""
         return len(self.paths)
 
-    def sampler(self, num_samples=None):
+    def sampler(
+        self, num_samples: int | None = None) -> torch.utils.data.WeightedRandomSampler:
+        """Create a sampler balancing region and resolution.
+
+        Args:
+            num_samples: Number of samples to draw; defaults to dataset size.
+
+        Returns:
+            Weighted sampler for this dataset.
+        """
         return build_weighted_sampler(self, num_samples=num_samples)
 
-    def _open(self, path):
+    def _open(self, path: str | Path) -> rasterio.io.DatasetReader:
+        """Open and cache a raster source by path."""
         if path not in self._src:
             self._src[path] = rasterio.open(path)
         return self._src[path]
 
-    def _balanced_path_schedule(self):
+    def _balanced_path_schedule(self) -> list[Path]:
+        """Build a shuffled epoch schedule with each raster represented."""
         paths = list(self.all_coordinates)
         if self.length < len(paths):
             raise ValueError(
@@ -139,7 +197,8 @@ class DEMPretrainDataset(MaskRCNNDataset):
         random.shuffle(path_schedule)
         return path_schedule
     
-    def __getitem__(self, idx):
+    def __getitem__(self, idx: int) -> tuple[Tensor, dict[str, Tensor]]:
+        """Load and normalize one tile with its model resolution target."""
             
         path = self.paths[idx]
         with np.load(path, allow_pickle=False) as archive:
@@ -166,7 +225,16 @@ class DEMPretrainDataset(MaskRCNNDataset):
             r = self._augment_resolution(r)
         return torch.from_numpy(image), {"resolution": torch.tensor([r], dtype=torch.float32)}    
 
-def build_pretraining_loaders(args):
+def build_pretraining_loaders(
+    args: Any) -> tuple[DataLoader, DataLoader, dict[str, Any]]:
+    """Create training and validation loaders with training-set statistics.
+
+    Args:
+        args: Parsed options for prepared-tile loading and sampling.
+
+    Returns:
+        Training loader, validation loader, and fitted normalization statistics.
+    """
     train_paths = prepared_tile_paths(args.root, split="train")
     val_paths = prepared_tile_paths(args.root, split="val")
     norm_stats = estimate_normalization_stats(train_paths, seed=args.seed)
@@ -214,7 +282,16 @@ def build_pretraining_loaders(args):
     return train_loader, val_loader, norm_stats
 
 
-def save_norm_stats(path, stats):
+def save_norm_stats(path: str | Path, stats: dict[str, Any]) -> None:
+    """Write normalization statistics as formatted JSON.
+
+    Args:
+        path: Destination JSON path.
+        stats: Statistics mapping to serialize.
+
+    Returns:
+        None.
+    """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8") as handle:
@@ -222,16 +299,31 @@ def save_norm_stats(path, stats):
 
 
 def train_epoch(
-    model,
-    dataloader,
-    optimizer,
-    scaler,
-    device,
-    amp_enabled,
-    progress=False,
-    progress_desc="Training",
-    resolution_conditioned=False,
-):
+    model: Any,
+    dataloader: DataLoader,
+    optimizer: torch.optim.Optimizer,
+    scaler: torch.amp.GradScaler,
+    device: torch.device,
+    amp_enabled: bool,
+    progress: bool = False,
+    progress_desc: str = "Training",
+    resolution_conditioned: bool = False) -> float:
+    """Run one pretraining epoch and return its mean batch loss.
+
+    Args:
+        model: Model being optimized.
+        dataloader: Batches of images and resolution features.
+        optimizer: Optimizer updated for each batch.
+        scaler: Mixed-precision gradient scaler.
+        device: Device used for model inputs.
+        amp_enabled: Whether CUDA automatic mixed precision is enabled.
+        progress: Whether to display a progress bar.
+        progress_desc: Label displayed with the progress bar.
+        resolution_conditioned: Whether to pass resolution to the model.
+
+    Returns:
+        Mean training loss across batches.
+    """
     model.train()
     total_loss = 0.0
     batches = 0
@@ -270,14 +362,27 @@ def train_epoch(
 
 @torch.inference_mode()
 def validate(
-    model,
-    dataloader,
-    device,
-    amp_enabled,
-    progress=False,
-    progress_desc="Validation",
-    resolution_conditioned=False,
-):
+    model: Any,
+    dataloader: DataLoader,
+    device: torch.device,
+    amp_enabled: bool,
+    progress: bool = False,
+    progress_desc: str = "Validation",
+    resolution_conditioned: bool = False) -> float:
+    """Evaluate the pretraining loss across a validation loader.
+
+    Args:
+        model: Model being evaluated.
+        dataloader: Validation batches.
+        device: Device used for model inputs.
+        amp_enabled: Whether CUDA automatic mixed precision is enabled.
+        progress: Whether to display a progress bar.
+        progress_desc: Label displayed with the progress bar.
+        resolution_conditioned: Whether to pass resolution to the model.
+
+    Returns:
+        Mean validation loss across batches.
+    """
     model.eval()
     total_loss = 0.0
     batches = 0
@@ -311,13 +416,27 @@ def validate(
 
 
 def run_pretraining(
-    model,
-    args,
-    model_name,
-    encoder_name,
-    resolution_conditioned=False,
-    progress=False,
-    require_best_state=False):
+    model: Any,
+    args: Any,
+    model_name: str,
+    encoder_name: str,
+    resolution_conditioned: bool = False,
+    progress: bool = False,
+    require_best_state: bool = False) -> None:
+    """Run pretraining, save the best encoder, and write training metrics.
+
+    Args:
+        model: Encoder-decoder model to train.
+        args: Parsed pretraining options.
+        model_name: Display name used in progress messages.
+        encoder_name: Name used when reporting the saved encoder.
+        resolution_conditioned: Whether the model accepts resolution inputs.
+        progress: Whether to show per-batch progress bars.
+        require_best_state: Raise if training did not produce a best encoder.
+
+    Returns:
+        None.
+    """
     
     output = REPO_ROOT / args.output
     output.parent.mkdir(parents=True, exist_ok=True)

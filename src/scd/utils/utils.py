@@ -7,6 +7,8 @@ from pathlib import Path
 import math
 from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Callable, Iterable, Sequence
+from typing import Any, Iterator
 
 import rasterio as rio
 from pyproj import Transformer
@@ -39,8 +41,21 @@ DEFAULT_FEATURES = ("DEM", "DEM_SLOPE", "RR", "LAPLACE")
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
-def prefetch(fn, items, workers=3):
-    """Prefetch items from an iterable using a thread pool. Used in the deployer to prefetch DEM tiles while the previous tile is being processed."""
+def prefetch(
+    fn: Callable[[Any], Any], items: Iterable[Any], workers: int = 3) -> Iterator[tuple[Any, Any]]:
+    """Yield input items alongside their completed threaded results.
+
+    Args:
+        fn: Function applied to each input.
+        items: Values to process.
+        workers: Maximum queued thread-pool tasks.
+
+    Yields:
+        Each input value and its corresponding function result.
+
+    Returns:
+        Iterator yielding input/result pairs.
+    """
     it = iter(items)
     q = deque()
     with ThreadPoolExecutor(workers) as ex:
@@ -59,7 +74,13 @@ def prefetch(fn, items, workers=3):
 class WindowedDataSource:
     """Reads and reprojects windows of a raster file."""
 
-    def __init__(self, path, type="DEM", nominal_res=None, temp_path=None):
+    def __init__(
+        self,
+        path: str | Path,
+        type: str = "DEM",
+        nominal_res: float | None = None,
+        temp_path: str | Path | None = None) -> None:
+        """Read raster metadata and retain its source and optional temp path."""
         self.path = path
         self.type = type
 
@@ -83,11 +104,36 @@ class WindowedDataSource:
                 self.res = float(nominal_res)
 
     @classmethod
-    def from_tiff(cls, path, type="DEM"):
+    def from_tiff(cls, path: str | Path, type: str = "DEM") -> WindowedDataSource:
+        """Create a data source directly from a GeoTIFF.
+
+        Args:
+            path: Raster path.
+            type: Raster content type used when reading windows.
+
+        Returns:
+            Data source wrapping the raster.
+        """
         return cls(path=path, type=type)
 
     @classmethod
-    def from_tiff_utm(cls, path, resolution=None, type="DEM", dem_dir=None):
+    def from_tiff_utm(
+        cls,
+        path: str | Path,
+        resolution: float | None = None,
+        type: str = "DEM",
+        dem_dir: str | Path | None = None) -> WindowedDataSource:
+        """Reproject a GeoTIFF to UTM and create a windowed data source.
+
+        Args:
+            path: Source raster path.
+            resolution: Optional output pixel size in metres.
+            type: Raster content type.
+            dem_dir: Optional directory for the temporary projected raster.
+
+        Returns:
+            Data source wrapping the projected raster.
+        """
 
         with rio.open(path) as src:
             if src.crs is None:
@@ -115,8 +161,22 @@ class WindowedDataSource:
 
     # add to a helper .py later
     @staticmethod
-    def reproject_raster(src_path, dst_crs, resolution=None, dem_dir=None):
-        """Reproject a raster to dst_crs in a temporary GeoTIFF in dem_dir (default: a new temp/<uuid>/DEM) and return its path. The caller deletes it."""
+    def reproject_raster(
+        src_path: str | Path,
+        dst_crs: CRS | str | int,
+        resolution: float | None = None,
+        dem_dir: str | Path | None = None) -> str:
+        """Reproject a raster into a temporary GeoTIFF.
+
+        Args:
+            src_path: Raster to reproject.
+            dst_crs: Destination coordinate reference system.
+            resolution: Optional output pixel size.
+            dem_dir: Optional directory for the temporary raster.
+
+        Returns:
+            Temporary raster path, which the caller is responsible for deleting.
+        """
 
         dem_dir = Path(dem_dir or REPO_ROOT / "temp" / uuid.uuid4().hex / "DEM")
         dem_dir.mkdir(parents=True, exist_ok=True)
@@ -152,11 +212,23 @@ class WindowedDataSource:
 
     def reproject_to_shape(
         self,
-        target_crs,
-        tile_bounds,
-        out_width,
-        out_height,
-        resampling=Resampling.cubic):
+        target_crs: CRS | str | int,
+        tile_bounds: tuple[float, float, float, float],
+        out_width: int,
+        out_height: int,
+        resampling: Resampling = Resampling.cubic) -> np.ndarray:
+        """Reproject a source window to an exact output shape.
+
+        Args:
+            target_crs: Coordinate system of the output tile.
+            tile_bounds: Output bounds in that coordinate system.
+            out_width: Output raster width.
+            out_height: Output raster height.
+            resampling: Resampling method used during reprojection.
+
+        Returns:
+            Reprojected raster array.
+        """
 
         dst_transform = from_bounds(*tile_bounds, out_width, out_height)
 
@@ -195,12 +267,14 @@ class WindowedDataSource:
 
 class DatasetRefiner():
 
-    def __init__(self, dir, region=None):
+    def __init__(self, dir: str | Path, region: str | None = None) -> None:
+        """Initialize tile refinement for one directory and optional region."""
         self.dir = Path(dir)
         self.region = region
         self.tiles = self._get_region_tiles()
 
-    def _find_duplicates(self, tile_path):
+    def _find_duplicates(self, tile_path: Path) -> list[Path]:
+        """Find tiles with more than half of their area overlapping this tile."""
         # find all duplicate tiles based on overlap
         with np.load(tile_path, allow_pickle=True) as tile:
             minx, miny, maxx, maxy = tile["bounds"]
@@ -237,7 +311,9 @@ class DatasetRefiner():
 
         return duplicates
 
-    def _resolve_duplicates(self, tile_path, duplicates=None):
+    def _resolve_duplicates(
+        self, tile_path: Path, duplicates: list[Path] | None = None) -> None:
+        """Interactively retain one tile from an overlapping group."""
 
         if duplicates is None:
             duplicates = self._find_duplicates(tile_path)
@@ -329,10 +405,16 @@ class DatasetRefiner():
             print("Invalid input; duplicates not resolved.")
             return
 
-    def _has_duplicates(self, tile_path):
+    def _has_duplicates(self, tile_path: Path) -> bool:
+        """Return whether a tile overlaps another tile substantially."""
         return len(self._find_duplicates(tile_path)) > 0
 
-    def fix_duplicates(self):
+    def fix_duplicates(self) -> None:
+        """Find and interactively resolve duplicate tiles.
+
+        Returns:
+            None.
+        """
         # check for duplicates and resolve them
         # refresh tiles after each deletion
 
@@ -358,7 +440,12 @@ class DatasetRefiner():
             if not duplicate_found:
                 break
 
-    def refine(self):
+    def refine(self) -> None:
+        """Review tiles interactively and remove rejected examples.
+
+        Returns:
+            None.
+        """
         # refine dataset by manually accepting or rejecting tiles based on visual inspection
         self.tiles = self._get_region_tiles()
 
@@ -392,7 +479,8 @@ class DatasetRefiner():
                 print("Invalid input; candidate skipped.")
                 continue
 
-    def _view_tile(self, tile):
+    def _view_tile(self, tile: np.lib.npyio.NpzFile) -> None:
+        """Display image bands and labels for one tile."""
         # view a specific tile
         image = tile['image'][:2]
         labels = tile['labels']
@@ -408,7 +496,8 @@ class DatasetRefiner():
 
         plt.show()
 
-    def _get_region_tiles(self):
+    def _get_region_tiles(self) -> list[Path]:
+        """Return archive paths matching the configured region."""
         # return a list of tiles in the directory that match the region
         tiles = []
 
@@ -424,7 +513,10 @@ class DatasetRefiner():
 
         return tiles
     
-def _utm_epsg(src_crs, bounds):
+def _utm_epsg(
+    src_crs: CRS | str | int | None,
+    bounds: Sequence[float]) -> int:
+    """Choose the UTM EPSG code covering the center of raster bounds."""
     if src_crs is None:
         raise ValueError("no source CRS, can't pick a UTM zone")
 
@@ -442,7 +534,9 @@ def _utm_epsg(src_crs, bounds):
     zone = int((lon + 180) / 6) + 1
     return (32600 if lat >= 0 else 32700) + zone
 
-def _validate_bounds(bounds):
+def _validate_bounds(
+    bounds: Sequence[float]) -> tuple[float, float, float, float]:
+    """Validate and normalize finite positive-area bounds."""
     if len(bounds) != 4:
         raise ValueError("Bounds must be (minx, miny, maxx, maxy).")
     minx, miny, maxx, maxy = map(float, bounds)
@@ -456,7 +550,8 @@ def _validate_bounds(bounds):
 class ShapeLabels:
     """Load vector labels and provide projected objects or raster masks."""
 
-    def __init__(self, path):
+    def __init__(self, path: str | Path) -> None:
+        """Load vector label geometries and validate their coordinate system."""
         self.path = Path(path)
         self.gdf = gpd.read_file(self.path)
         if self.gdf.crs is None:
@@ -464,7 +559,9 @@ class ShapeLabels:
         self.gdf = self.gdf[self.gdf.geometry.notnull() & ~self.gdf.geometry.is_empty].copy()
         self._proj = None
 
-    def _projected(self, crs, min_area_m2=None):
+    def _projected(
+        self, crs: CRS | str | int, min_area_m2: float | None = None) -> gpd.GeoDataFrame:
+        """Return cached labels projected to a CRS, optionally area-filtered."""
         if self._proj is None or self._proj.crs != crs:
             self._proj = self.gdf.to_crs(crs)
         if min_area_m2 is None:
@@ -475,8 +572,17 @@ class ShapeLabels:
             raise ValueError("min_area_m2 must be finite and positive.")
         return self._proj.loc[self._proj.geometry.area >= min_area_m2]
 
-    def objects(self, target_crs, min_area_m2=None):
-        """Return projected label geometries with metadata for tile placement."""
+    def objects(
+        self, target_crs: CRS | str | int, min_area_m2: float | None = None) -> list[dict[str, Any]]:
+        """Return projected label objects with placement metadata.
+
+        Args:
+            target_crs: Coordinate system used for projected geometry.
+            min_area_m2: Optional minimum polygon area.
+
+        Returns:
+            Valid objects with geometry, centroid, bounds, area, and diameter.
+        """
         gdf = self._projected(target_crs, min_area_m2)
         objects = []
         for object_id, geom in enumerate(gdf.geometry):
@@ -503,8 +609,23 @@ class ShapeLabels:
             )
         return objects
 
-    def rasterise(self, tile_bounds, tile_size, target_crs, min_area_m2=None):
-        """Rasterize labels intersecting a tile to a uint8 binary mask."""
+    def rasterise(
+        self,
+        tile_bounds: Sequence[float],
+        tile_size: int,
+        target_crs: CRS | str | int,
+        min_area_m2: float | None = None) -> np.ndarray:
+        """Rasterize labels intersecting a tile to a binary mask.
+
+        Args:
+            tile_bounds: Output bounds in the target coordinate system.
+            tile_size: Width and height of the square output mask.
+            target_crs: Coordinate system of the tile bounds.
+            min_area_m2: Optional minimum polygon area.
+
+        Returns:
+            A uint8 mask with one for labeled pixels.
+        """
         minx, miny, maxx, maxy = _validate_bounds(tile_bounds)
         if tile_size < 1:
             raise ValueError("tile_size must be positive.")
@@ -524,7 +645,8 @@ class ShapeLabels:
         )
 
 
-def _feature_registry():
+def _feature_registry() -> dict[str, Callable[[dict[str, np.ndarray]], np.ndarray]]:
+    """Map derived feature names to their DEM transformation functions."""
     return {
         "DEM_SLOPE": lambda available: dem_slope(available["DEM"]),
         "RR": lambda available: (available["DEM"] - gaussian_filter(available["DEM"], sigma=RR_SIGMA_PX)).astype(np.float32),
@@ -532,18 +654,24 @@ def _feature_registry():
     }
 
 
-def _centred_bounds(cx, cy, tile_size, res):
+def _centred_bounds(
+    cx: float, cy: float, tile_size: int, res: float) -> tuple[float, float, float, float]:
+    """Return square bounds centered at a coordinate."""
     half_width = tile_size * res / 2
     return cx - half_width, cy - half_width, cx + half_width, cy + half_width
 
 
-def _bounds_inside(inner, outer):
+def _bounds_inside(
+    inner: Sequence[float], outer: Sequence[float]) -> bool:
+    """Return whether one bounds rectangle is contained in another."""
     ix0, iy0, ix1, iy1 = inner
     ox0, oy0, ox1, oy1 = outer
     return ix0 >= ox0 and iy0 >= oy0 and ix1 <= ox1 and iy1 <= oy1
 
 
-def _combined_bounds(objects):
+def _combined_bounds(
+    objects: Sequence[dict[str, Any]]) -> tuple[float, float, float, float]:
+    """Return the union bounds for a non-empty object group."""
     if not objects:
         raise ValueError("Cannot combine bounds for an empty object group.")
     bounds = np.asarray([obj["bounds"] for obj in objects], dtype=float)
@@ -551,7 +679,9 @@ def _combined_bounds(objects):
                              bounds[:, 2].max(), bounds[:, 3].max())))
 
 
-def _area_weighted_centroid(objects):
+def _area_weighted_centroid(
+    objects: Sequence[dict[str, Any]]) -> tuple[float, float]:
+    """Calculate an area-weighted center for a non-empty object group."""
     if not objects:
         raise ValueError("Cannot find a centroid for an empty object group.")
     areas = np.asarray([max(obj["area"], 1e-6) for obj in objects])
@@ -560,7 +690,8 @@ def _area_weighted_centroid(objects):
     return float(np.dot(xs, areas) / areas.sum()), float(np.dot(ys, areas) / areas.sum())
 
 
-def _group_diameter(objects):
+def _group_diameter(objects: Sequence[dict[str, Any]]) -> float:
+    """Return the larger of group bounds and member diameters."""
     minx, miny, maxx, maxy = _combined_bounds(objects)
     bbox_diameter = max(maxx - minx, maxy - miny)
     return float(max(bbox_diameter, max(obj["diameter"] for obj in objects)))
@@ -569,13 +700,22 @@ def _group_diameter(objects):
 class UnionFind:
     """Disjoint-set structure used to group nearby label objects."""
 
-    def __init__(self, size):
+    def __init__(self, size: int) -> None:
+        """Create a disjoint-set structure with ``size`` elements."""
         if size < 0:
             raise ValueError("size cannot be negative.")
         self.parent = list(range(size))
         self.rank = [0] * size
 
-    def find(self, item):
+    def find(self, item: int) -> int:
+        """Return the representative root for an element.
+
+        Args:
+            item: Element index to look up.
+
+        Returns:
+            Root index for the element's set.
+        """
         if not 0 <= item < len(self.parent):
             raise IndexError("UnionFind index out of range.")
         root = item
@@ -585,7 +725,16 @@ class UnionFind:
             self.parent[item], item = root, self.parent[item]
         return root
 
-    def union(self, first, second):
+    def union(self, first: int, second: int) -> None:
+        """Merge the sets containing two elements.
+
+        Args:
+            first: Index of the first element.
+            second: Index of the second element.
+
+        Returns:
+            None.
+        """
         a, b = self.find(first), self.find(second)
         if a == b:
             return
@@ -595,14 +744,24 @@ class UnionFind:
         if self.rank[a] == self.rank[b]:
             self.rank[a] += 1
 
-    def groups(self):
+    def groups(self) -> list[list[int]]:
+        """Return the current disjoint sets as lists of element indices.
+
+        Returns:
+            Groups of connected element indices.
+        """
         grouped = {}
         for item in range(len(self.parent)):
             grouped.setdefault(self.find(item), []).append(item)
         return list(grouped.values())
 
 
-def _edge_shift(label, tile_bounds, res, tolerance, shift_px=32):
+def _edge_shift(
+    label: np.ndarray,
+    tile_bounds: Sequence[float],
+    res: float,
+    tolerance: float,
+    shift_px: int = 32) -> tuple[float, float, float, float]:
     """Nudge a tile away from the edges that label pixels run off.
 
     Row 0 is the north edge, column 0 the west edge. A label hitting an edge
@@ -619,8 +778,24 @@ def _edge_shift(label, tile_bounds, res, tolerance, shift_px=32):
     return minx + dx, miny + dy, maxx + dx, maxy + dy
 
 
-def dem_layers(dem_source, bounds, tile_size, res, skip_edge_tiles=True):
-    """Build the stacked DEM feature layers for one tile, or None if it runs off the DEM."""
+def dem_layers(
+    dem_source: WindowedDataSource,
+    bounds: Sequence[float],
+    tile_size: int,
+    res: float,
+    skip_edge_tiles: bool = True) -> np.ndarray | None:
+    """Build the stacked DEM feature layers for a tile.
+
+    Args:
+        dem_source: Projected DEM source.
+        bounds: Tile bounds in the DEM coordinate system.
+        tile_size: Width and height of the output tile.
+        res: Output resolution in metres.
+        skip_edge_tiles: Whether to reject tiles extending beyond the raster.
+
+    Returns:
+        Feature bands, or ``None`` when the padded tile is outside the DEM.
+    """
     minx, miny, maxx, maxy = _validate_bounds(bounds)
     pad_m = OVERLAP_PX * res
     padded = (minx - pad_m, miny - pad_m, maxx + pad_m, maxy + pad_m)
@@ -643,7 +818,17 @@ def dem_layers(dem_source, bounds, tile_size, res, skip_edge_tiles=True):
     return np.stack([feats[n][crop, crop] for n in DEFAULT_FEATURES]).astype(np.float32)
 
 
-def georeferencing(crs, request):
+def georeferencing(
+    crs: CRS, request: dict[str, Any]) -> dict[str, np.ndarray]:
+    """Build serialized georeferencing fields for a tile request.
+
+    Args:
+        crs: Coordinate reference system of the tile.
+        request: Tile bounds, resolution, and size.
+
+    Returns:
+        Georeferencing values as NumPy arrays for archive storage.
+    """
     size = request["tile_size"]
     bounds = np.asarray(request["bounds"], dtype=np.float64)
     transform = from_bounds(*bounds, size, size)
@@ -661,7 +846,15 @@ def georeferencing(crs, request):
 class SceneTiler:
     """Build and export scale-normalised positive tiles from a DEM and its labels."""
 
-    def __init__(self, dem_source: WindowedDataSource, region: str, label_shp: ShapeLabels):
+    def __init__(
+        self, dem_source: WindowedDataSource, region: str, label_shp: ShapeLabels) -> None:
+        """Initialize DEM tiling and label metadata.
+
+        Args:
+            dem_source: Projected DEM source.
+            region: Region name stored in generated tile files.
+            label_shp: Vector labels to rasterize into tiles.
+        """
         if not isinstance(dem_source, WindowedDataSource):
             raise TypeError("SceneTiler requires a DEM WindowedDataSource.")
         if dem_source.crs is None:
@@ -685,7 +878,8 @@ class SceneTiler:
         self.layer_names = [*DEFAULT_FEATURES, "LABELS"]
         self.layer_index = {name: i for i, name in enumerate(self.layer_names)}
 
-    def _validate_tile_request(self, tile_size, res):
+    def _validate_tile_request(self, tile_size: int, res: float) -> None:
+        """Validate tile dimensions and resolution against the native DEM."""
         if not isinstance(tile_size, (int, np.integer)) or tile_size < 1:
             raise ValueError("tile_size must be a positive integer.")
         if not math.isfinite(float(res)) or float(res) <= 0:
@@ -697,7 +891,9 @@ class SceneTiler:
             )
 
     @staticmethod
-    def _validate_fraction(value, name, allow_zero=False):
+    def _validate_fraction(
+        value: float, name: str, allow_zero: bool = False) -> float:
+        """Validate a finite fraction in the allowed interval."""
         value = float(value)
         minimum_ok = value >= 0 if allow_zero else value > 0
         if not math.isfinite(value) or not minimum_ok or value > 1:
@@ -708,22 +904,41 @@ class SceneTiler:
     def tile_and_export(
         self,
         tile_size: int = DEFAULT_TILE_SIZE,
-        out_path: str = None,
-        obj_frac_range=(0.1, 0.20),
+        out_path: str | Path | None = None,
+        obj_frac_range: tuple[float, float] = (0.1, 0.20),
         seed: int = 42,
         empty_threshold: float = 0.2,
-        min_res: float = None,
-        max_res: float = None,
+        min_res: float | None = None,
+        max_res: float | None = None,
         cluster: bool = False,
-        cluster_distance_m: float = None,
+        cluster_distance_m: float | None = None,
         cluster_factor: float = 0.35,
         jitter_frac: float = 0.10,
         edge_tolerance: float = 0.10,
         skip_edge_tiles: bool = True,
-        region: str = None):
+        region: str | None = None) -> None:
         """Export one tile per label, or per group of nearby labels if cluster is True.
 
         Resolution is chosen so the object spans a random fraction of the tile within obj_frac_range.
+
+        Args:
+            tile_size: Width and height of each output tile in pixels.
+            out_path: Destination directory for tile archives.
+            obj_frac_range: Range of object-to-tile size fractions.
+            seed: Random seed for tile placement.
+            empty_threshold: Maximum permitted empty-pixel fraction.
+            min_res: Optional minimum tile resolution.
+            max_res: Optional maximum tile resolution.
+            cluster: Whether to group nearby labels into one tile.
+            cluster_distance_m: Optional fixed maximum grouping distance.
+            cluster_factor: Grouping distance as a fraction of object diameter.
+            jitter_frac: Maximum placement jitter as a fraction of tile width.
+            edge_tolerance: Maximum label fraction allowed along tile edges.
+            skip_edge_tiles: Whether to reject tiles outside the DEM bounds.
+            region: Optional region name override.
+
+        Returns:
+            None.
         """
         if out_path is None:
             raise ValueError("out_path is required.")
@@ -841,9 +1056,19 @@ class SceneTiler:
             print("Failure reasons:", dict(failures))
         print(f"Covered {len(covered)}/{len(objects)} labelled objects.")
 
-    def _place_group(self, group, tile_size, rng, obj_frac_range, min_res, max_res,
-                     jitter_frac, edge_tolerance, empty_threshold, skip_edge_tiles):
-        """Try to find a valid tile for a group. Returns (tile, request, reason)."""
+    def _place_group(
+        self,
+        group: Sequence[dict[str, Any]],
+        tile_size: int,
+        rng: np.random.Generator,
+        obj_frac_range: tuple[float, float],
+        min_res: float,
+        max_res: float,
+        jitter_frac: float,
+        edge_tolerance: float,
+        empty_threshold: float,
+        skip_edge_tiles: bool) -> tuple[np.ndarray | None, dict[str, Any] | None, str | None]:
+        """Find a valid tile request for an object group."""
         request = None
         reason = "off_dem"
         for _ in range(MAX_TILE_ATTEMPTS):
@@ -879,7 +1104,11 @@ class SceneTiler:
                                             edge_tolerance)
         return None, None, reason
 
-    def _cluster_objects(self, objects, cluster_factor=0.35, cluster_distance_m=None):
+    def _cluster_objects(
+        self,
+        objects: Sequence[dict[str, Any]],
+        cluster_factor: float = 0.35,
+        cluster_distance_m: float | None = None) -> list[list[dict[str, Any]]]:
         """Group objects whose edges are within reach of each other.
 
         Reach is cluster_distance_m if given, otherwise cluster_factor times the
@@ -900,14 +1129,15 @@ class SceneTiler:
 
     def _make_scale_normalised_request(
         self,
-        group,
-        tile_size,
-        rng,
-        obj_frac_range,
-        min_res,
-        max_res,
-        jitter_frac,
-        skip_edge_tiles):
+        group: Sequence[dict[str, Any]],
+        tile_size: int,
+        rng: np.random.Generator,
+        obj_frac_range: tuple[float, float],
+        min_res: float,
+        max_res: float,
+        jitter_frac: float,
+        skip_edge_tiles: bool) -> dict[str, Any] | None:
+        """Choose a scale-normalized request for an object group."""
 
         target_fraction = float(rng.uniform(*obj_frac_range))
         res = _group_diameter(group) / target_fraction / tile_size
@@ -945,7 +1175,13 @@ class SceneTiler:
             "object_ids": np.asarray([obj["id"] for obj in group], dtype=np.int32),
         }
 
-    def _build_tile(self, tile_bounds, tile_size, target_res, skip_edge_tiles=True):
+    def _build_tile(
+        self,
+        tile_bounds: Sequence[float],
+        tile_size: int,
+        target_res: float,
+        skip_edge_tiles: bool = True) -> np.ndarray | None:
+        """Build DEM bands and a label mask for one tile request."""
         self._validate_tile_request(tile_size, target_res)
         layers = dem_layers(self.dem_source, tile_bounds, tile_size, target_res, skip_edge_tiles)
         if layers is None:
@@ -955,7 +1191,15 @@ class SceneTiler:
         )
         return np.concatenate([layers, labels[None]]).astype(np.float32)
 
-    def _save_tile(self, tile_data, request, out_path, name, positive=True, region=None):
+    def _save_tile(
+        self,
+        tile_data: np.ndarray,
+        request: dict[str, Any],
+        out_path: str | Path,
+        name: str,
+        positive: bool = True,
+        region: str | None = None) -> None:
+        """Save a tile's layers, labels, and metadata in a compressed archive."""
         labels = tile_data[self.layer_index["LABELS"]].astype(np.uint8)
         image = tile_data[: self.layer_index["LABELS"]].astype(np.float32)
         np.savez_compressed(
@@ -972,7 +1216,8 @@ class SceneTiler:
         )
 
     @staticmethod
-    def _edge_label_fraction(label):
+    def _edge_label_fraction(label: np.ndarray) -> float:
+        """Return the largest fraction of labeled pixels along a tile edge."""
         return float(max(
             label[0, :].mean(),
             label[-1, :].mean(),
@@ -980,14 +1225,17 @@ class SceneTiler:
             label[:, -1].mean(),
         ))
 
-    def _empty_fraction(self, tile_data):
+    def _empty_fraction(self, tile_data: np.ndarray) -> float:
+        """Return the proportion of zero or nodata DEM pixels."""
         dem = tile_data[self.layer_index["DEM"]]
         return float(np.mean((dem == 0) | np.isnan(dem)))
 
-    def _is_mostly_empty(self, tile_data, threshold):
+    def _is_mostly_empty(self, tile_data: np.ndarray, threshold: float) -> bool:
+        """Check whether a tile exceeds its allowed empty-pixel fraction."""
         return self._empty_fraction(tile_data) > threshold
 
-    def _tile_name(self, output_dir, counter):
+    def _tile_name(self, output_dir: Path, counter: int) -> tuple[str, int]:
+        """Find the next unused tile filename and counter."""
         while True:
             name = f"{self.region}_tile_{counter:06d}"
             if not (output_dir / f"{name}.npz").exists():
@@ -1002,7 +1250,15 @@ class BackgroundSampler:
     over the DEM instead of clumping.
     """
 
-    def __init__(self, dem_source, region, res_range, n_bins=5, log_bins=True, seed=42):
+    def __init__(
+        self,
+        dem_source: WindowedDataSource,
+        region: str,
+        res_range: tuple[float, float],
+        n_bins: int = 5,
+        log_bins: bool = True,
+        seed: int = 42) -> None:
+        """Initialize a sampler for unlabeled background tiles."""
         lo, hi = map(float, res_range)
         floor = float(MIN_NATIVE_RES_FACTOR) * float(dem_source.res)
         if lo < floor * (1 - 1e-6):
@@ -1016,11 +1272,31 @@ class BackgroundSampler:
         self.seed = seed
         self.edges = (np.geomspace if log_bins else np.linspace)(lo, hi, n_bins + 1)
 
-    def _blocked(self, bounds):
+    def _blocked(self, bounds: Sequence[float]) -> bool:
+        """Return whether a candidate bounds rectangle should be rejected."""
         return False
 
-    def run(self, out_path, tiles_per_bin, tile_size=DEFAULT_TILE_SIZE,
-            empty_threshold=0.2, skip_edge_tiles=True, max_tries_factor=50):
+    def run(
+        self,
+        out_path: str | Path,
+        tiles_per_bin: int,
+        tile_size: int = DEFAULT_TILE_SIZE,
+        empty_threshold: float = 0.2,
+        skip_edge_tiles: bool = True,
+        max_tries_factor: int = 50) -> None:
+        """Sample and save a balanced set of background DEM tiles.
+
+        Args:
+            out_path: Destination directory.
+            tiles_per_bin: Number of accepted tiles per resolution bin.
+            tile_size: Width and height of each output tile in pixels.
+            empty_threshold: Maximum permitted empty-pixel fraction.
+            skip_edge_tiles: Whether to reject tiles extending past the DEM.
+            max_tries_factor: Maximum attempts per bin per requested tile.
+
+        Returns:
+            None.
+        """
         out = Path(out_path)
         out.mkdir(parents=True, exist_ok=True)
         minx, miny, maxx, maxy = self.dem.bounds
@@ -1064,7 +1340,14 @@ class BackgroundSampler:
             short = "" if saved == tiles_per_bin else "  <-- short"
             print(f"bin {b} [{lo:.3f}, {hi:.3f}) m/px: {saved}/{tiles_per_bin}{short}")
 
-    def _save(self, path, layers, bounds, res, tile_size):
+    def _save(
+        self,
+        path: str | Path,
+        layers: np.ndarray,
+        bounds: Sequence[float],
+        res: float,
+        tile_size: int) -> None:
+        """Save one negative tile and its georeferencing."""
         request = {"bounds": bounds, "res": float(res), "tile_size": int(tile_size)}
         np.savez_compressed(
             path,
@@ -1083,19 +1366,47 @@ class BackgroundSampler:
 class LabelledBackgroundSampler(BackgroundSampler):
     """Same sampling on a labelled raster, rejecting any tile that touches a label."""
 
-    def __init__(self, dem_source, region, labels, **kwargs):
+    def __init__(
+        self,
+        dem_source: WindowedDataSource,
+        region: str,
+        labels: ShapeLabels,
+        **kwargs: Any) -> None:
+        """Initialize background sampling while excluding labeled areas."""
         super().__init__(dem_source, region, **kwargs)
         self.label_gdf = labels._projected(dem_source.crs)
 
-    def _blocked(self, bounds):
+    def _blocked(self, bounds: Sequence[float]) -> bool:
+        """Return whether bounds intersect any projected label."""
         return len(self.label_gdf.sindex.query(box(*bounds), predicate="intersects")) > 0
 
-def square_bounds(cx, cy, width):
+def square_bounds(
+    cx: float, cy: float, width: float) -> tuple[float, float, float, float]:
+    """Return square bounds centered at a coordinate.
+
+    Args:
+        cx: Center x-coordinate.
+        cy: Center y-coordinate.
+        width: Square side length.
+
+    Returns:
+        Minimum and maximum x/y bounds.
+    """
     half = width / 2
     return (cx - half, cy - half, cx + half, cy + half)
 
 
-def affine_for(bounds, image):
+def affine_for(
+    bounds: Sequence[float], image: np.ndarray) -> np.ndarray:
+    """Return serialized affine coefficients for an image and its bounds.
+
+    Args:
+        bounds: Raster bounds in map coordinates.
+        image: Image whose final dimensions determine the grid size.
+
+    Returns:
+        The first six affine coefficients as a float64 array.
+    """
     # use the saved array's size, in case it differs from tile_size
     height, width = image.shape[-2:]
     transform = from_bounds(*bounds, width, height)
@@ -1106,14 +1417,26 @@ class VetoDatasetMaker:
 
     def __init__(
         self,
-        dem_path,
-        region,
-        reject_path,
-        retain_path=None,
-        context_scale=8.0,
-        min_width_m=800.0,
-        max_width_m=40000.0,
-        tile_size=800):
+        dem_path: str | Path,
+        region: str,
+        reject_path: str | Path,
+        retain_path: str | Path | None = None,
+        context_scale: float = 8.0,
+        min_width_m: float = 800.0,
+        max_width_m: float = 40000.0,
+        tile_size: int = 800) -> None:
+        """Initialize DEM and retain/reject label sources.
+
+        Args:
+            dem_path: DEM raster used to construct candidate crops.
+            region: Region label saved with each candidate.
+            reject_path: Shapefile containing rejected objects.
+            retain_path: Optional shapefile containing retained objects.
+            context_scale: Context crop width relative to candidate diameter.
+            min_width_m: Minimum context width in metres.
+            max_width_m: Maximum context width in metres.
+            tile_size: Width and height of generated crops in pixels.
+        """
 
         if retain_path is not None:
             self.retains = ShapeLabels(retain_path)
@@ -1132,7 +1455,9 @@ class VetoDatasetMaker:
         self.tile_size = tile_size
         self.tiles = []
 
-    def _read_dem(self, bounds):
+    def _read_dem(
+        self, bounds: Sequence[float]) -> np.ndarray | None:
+        """Read a finite DEM crop for the requested bounds."""
         dem = self.dem_source.reproject_to_shape(
             target_crs=self.target_crs,
             tile_bounds=bounds,
@@ -1146,7 +1471,8 @@ class VetoDatasetMaker:
         dem = np.asarray(dem)
         return dem if np.isfinite(dem).any() else None
 
-    def _rasterize(self, geom, bounds):
+    def _rasterize(self, geom: Any, bounds: Sequence[float]) -> np.ndarray:
+        """Rasterize one label geometry into the requested crop bounds."""
         shape = (self.tile_size, self.tile_size)
         return rasterize(
             [(geom, 1)],
@@ -1155,7 +1481,8 @@ class VetoDatasetMaker:
             fill=0,
             dtype=np.uint8)
 
-    def _make_tile(self, obj):
+    def _make_tile(self, obj: dict[str, Any]) -> dict[str, Any] | None:
+        """Build veto features and metadata for one labeled object."""
         cx, cy = obj["cx"], obj["cy"]
         diameter_m = obj["diameter"]
 
@@ -1199,7 +1526,8 @@ class VetoDatasetMaker:
             "candidate_bounds": candidate_bounds,
         }
 
-    def _build_from_shps(self):
+    def _build_from_shps(self) -> list[dict[str, Any]]:
+        """Build candidate data for available retained and rejected labels."""
 
         if self.retains is None:
             groups = ((self.rejects, 0, "REJECT"),)
@@ -1216,7 +1544,15 @@ class VetoDatasetMaker:
 
         return tiles
 
-    def export(self, output_directory):
+    def export(self, output_directory: str | Path) -> None:
+        """Write generated candidate arrays and metadata to compressed archives.
+
+        Args:
+            output_directory: Destination directory for candidate files.
+
+        Returns:
+            None.
+        """
         output_directory = Path(output_directory)
         output_directory.mkdir(parents=True, exist_ok=True)
 

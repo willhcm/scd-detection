@@ -1,4 +1,5 @@
 from dataclasses import dataclass, replace
+from typing import Any
 from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -49,23 +50,48 @@ class DeployConfig:
 
 _cfg = None
 
-def init(**kwargs):
+def init(**kwargs: Any) -> DeployConfig:
+    """Create and store the deployment configuration.
+
+    Returns:
+        The active deployment configuration.
+    """
     global _cfg
     _cfg = DeployConfig(**kwargs)
     return _cfg
 
 
-def update(**kwargs):
+def update(**kwargs: Any) -> DeployConfig:
+    """Update the active deployment configuration.
+
+    Returns:
+        The updated deployment configuration.
+    """
     global _cfg
     _cfg = replace(get(), **kwargs)
     return _cfg
 
-def use(cfg):
+
+def use(cfg: DeployConfig) -> DeployConfig:
+    """Set the active deployment configuration.
+
+    Args:
+        cfg: Configuration to make active.
+
+    Returns:
+        The active configuration.
+    """
     global _cfg
     _cfg = cfg
     return cfg
 
-def get():
+
+def get() -> DeployConfig:
+    """Return the active deployment configuration.
+
+    Returns:
+        The active deployment configuration.
+    """
     if _cfg is None:
         raise RuntimeError("config.init() has not been called")
     return _cfg

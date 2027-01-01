@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import os
 import logging
+from typing import Any
 
 import pandas as pd
 import numpy as np 
@@ -46,7 +47,16 @@ class Deployer:
     veto_model_dict: veto checkpoint with 'state' and 'norm_stats'. Only used if cfg.to_veto is True.
     """
 
-    def __init__(self, model_state_dict, veto_model_dict):
+    def __init__(
+        self,
+        model_state_dict: dict[str, Any],
+        veto_model_dict: dict[str, Any] | None) -> None:
+        """Load detector checkpoints and initialize run-specific temporary paths.
+
+        Args:
+            model_state_dict: Detector weights and normalization statistics.
+            veto_model_dict: Optional veto weights and normalization statistics.
+        """
 
         # snapshot, so changing the config mid-run can't alter this instance
         self.cfg = config.get()
@@ -80,8 +90,12 @@ class Deployer:
             self.veto_model.eval()
             self.postprocessor = PostProcessor(self.veto_model, self.veto_norm_stats, cfg=self.cfg, dem_dir=self.dem_dir)
 
-    def predict(self):
-        """Run the detector at each cfg.resolutions. Returns {res: {prob, transform, crs, memmap_path}}."""
+    def predict(self) -> dict[float, dict[str, Any]]:
+        """Run the detector at each configured resolution.
+
+        Returns:
+            Per-resolution probability maps and their georeferencing metadata.
+        """
 
         self.model.model.eval()
         self.model.model.to(self.cfg.device)
@@ -105,7 +119,14 @@ class Deployer:
 
         return preds   
 
-    def object_scores(self, preds, labels, n_objects, base_res, transform, crs):
+    def object_scores(
+        self,
+        preds: dict[float, dict[str, Any]],
+        labels: np.ndarray,
+        n_objects: int,
+        base_res: float,
+        transform: Affine,
+        crs: rio.crs.CRS) -> np.ndarray:
         """
         Max probability of each labelled object at each prediction resolution.
 
@@ -115,7 +136,16 @@ class Deployer:
         base_res: resolution of the label grid
         transform, crs: georeferencing of the label grid
 
-        Returns a float32 array of shape (n_objects + 1, n_res). Row i is
+        Args:
+            preds: Predictions keyed by resolution.
+            labels: Object-id raster on the base grid.
+            n_objects: Largest object id in ``labels``.
+            base_res: Resolution of the label grid.
+            transform: Affine transform for the label grid.
+            crs: Coordinate reference system of the label grid.
+
+        Returns:
+            A float32 array of shape (n_objects + 1, n_res). Row i is
         object i, column j is the j-th resolution in sorted order. Row 0 is
         background and stays zero. NaN and out-of-extent pixels count as 0.
 
@@ -131,7 +161,8 @@ class Deployer:
         # inverse transforms for same-crs preds, lets us skip reproject
         inv_tf = {res: ~p["transform"] for res, p in items if p["crs"] == crs}
 
-        def do_band(r0):
+        def do_band(r0: int) -> tuple[np.ndarray, np.ndarray] | None:
+            """Compute per-object maximum scores for one row band."""
             r1 = min(r0 + band, h)
             band_labels = np.asarray(labels[r0:r1])
 
@@ -200,14 +231,20 @@ class Deployer:
 
         return scores
     
-    def weighted_vote(self, preds):
+    def weighted_vote(self, preds: dict[float, dict[str, Any]]) -> dict[str, Any]:
         """Merge the per-resolution maps, one object at a time.
 
         1. Take the max probability across resolutions and threshold it into objects.
         2. Weight each resolution by how well it suits the object's size.
         3. Keep objects whose best weighted score reaches cfg.keep_threshold.
 
-        The finest resolution is the output grid. Returns object labels, transform, crs and obj_score.
+        The finest resolution is the output grid.
+
+        Args:
+            preds: Per-resolution probability maps and georeferencing metadata.
+
+        Returns:
+            Merged object labels, georeferencing, and object scores.
         """
 
         cfg = self.cfg
@@ -304,7 +341,8 @@ class Deployer:
         return out
 
     @staticmethod
-    def _nearest_band(prob, src_tf, band_tf, nrows, w):
+    def _nearest_band(
+        prob: np.ndarray, src_tf: Affine, band_tf: Affine, nrows: int, w: int) -> np.ndarray:
         """Nearest-neighbour lookup of a coarser north-up grid onto one band of the base grid."""
         # nearest lookup of a coarser north-up grid onto one band of the base grid
         xs = band_tf.c + (np.arange(w) + 0.5) * band_tf.a
@@ -325,13 +363,34 @@ class Deployer:
         out[np.ix_(rin, cin)] = block[np.ix_(r_ok - r_lo, c_ok)]
         return out
 
-    def max_prob(self, preds, base_res, transform, crs, shape, path):
+    def max_prob(
+        self,
+        preds: dict[float, dict[str, Any]],
+        base_res: float,
+        transform: Affine,
+        crs: rio.crs.CRS,
+        shape: tuple[int, int],
+        path: str | Path) -> np.ndarray:
+        """Merge prediction maps into a temporary maximum-probability raster.
+
+        Args:
+            preds: Maps and georeferencing keyed by resolution.
+            base_res: Output-grid resolution.
+            transform: Output-grid affine transform.
+            crs: Output-grid coordinate reference system.
+            shape: Output raster height and width.
+            path: Temporary raster path.
+
+        Returns:
+            Memory-mapped maximum-probability raster.
+        """
         h, w = shape
         band = self.cfg.merge_band
         out = np.lib.format.open_memmap(
             path, mode="w+", dtype=np.float16, shape=(h, w))
 
-        def do_band(r0):
+        def do_band(r0: int) -> None:
+            """Compute the maximum probability for one output band."""
             r1 = min(r0 + band, h)
             band_shape = (r1 - r0, w)
             band_tf = transform * Affine.translation(0, r0)
@@ -365,14 +424,23 @@ class Deployer:
         return out
 
     
-    def veto(self, results):
+    def veto(self, results: dict[str, Any]) -> dict[str, Any]:
+        """Apply the configured veto classifier to merged predictions.
+
+        Args:
+            results: Merged label raster and georeferencing metadata.
+
+        Returns:
+            Results with rejected labels removed and features attached.
+        """
         return self.postprocessor.predict(results)
 
-    def sweep(self):
+    def sweep(self) -> dict[str, Any]:
         """Run the full pipeline: predict, merge, then veto if cfg.to_veto.
 
-        Returns the results named in cfg.requested_returns, plus obj_score and, after a veto, features.
-        'predictions' is an integer label array (0 = background), not a probability map.
+        Returns:
+            Requested results, with object scores and available veto features.
+            ``predictions`` contains integer object labels, not probabilities.
         """
 
         log.info("Starting inference sweep")
@@ -404,7 +472,17 @@ class Deployer:
         return {k: v for k, v in results.items() if k in requested_returns or k in keep_always}
 
     @staticmethod
-    def attach_features(gdf, features):
+    def attach_features(
+        gdf: gpd.GeoDataFrame, features: dict[int, dict[str, Any]] | None) -> gpd.GeoDataFrame:
+        """Join per-object feature values to a polygon GeoDataFrame.
+
+        Args:
+            gdf: Polygon detections keyed by object id.
+            features: Feature values keyed by object id.
+
+        Returns:
+            GeoDataFrame with available object features joined.
+        """
         if gdf.empty or not features:
             return gdf
         table = pd.DataFrame.from_dict(features, orient="index")
@@ -412,10 +490,26 @@ class Deployer:
 
     # merges all veto-cleaned predictions and then sieves remaining predictions
     # which are too physically small to be reasonably resolvable given the native DEM. 
-    def polygonize(self, array, transform, crs, threshold=0.0,  band=4096):
+    def polygonize(
+        self,
+        array: np.ndarray,
+        transform: Affine,
+        crs: rio.crs.CRS,
+        threshold: float = 0.0,
+        band: int = 4096) -> gpd.GeoDataFrame:
         """Convert a labelled array to a GeoDataFrame with one row per object id.
 
-        Only values above threshold are used. Works in strips of `band` rows to limit memory.
+        Only values above threshold are used. Works in strips of ``band`` rows.
+
+        Args:
+            array: Labeled raster to polygonize.
+            transform: Affine transform for the raster.
+            crs: Raster coordinate reference system.
+            threshold: Minimum label value included.
+            band: Number of rows processed at a time.
+
+        Returns:
+            Dissolved polygons with one feature per object id.
         """
 
         array = np.asarray(array)
@@ -432,7 +526,15 @@ class Deployer:
         gdf = gpd.GeoDataFrame({"object_id": ids, "geometry": geoms}, crs=crs)
         return gdf.dissolve(by="object_id", as_index=False)
 
-    def results_to_gdf(self, results):
+    def results_to_gdf(self, results: dict[str, Any]) -> gpd.GeoDataFrame:
+        """Filter undersized detections and convert labels to polygons.
+
+        Args:
+            results: Prediction labels and associated metadata.
+
+        Returns:
+            GeoDataFrame containing retained detections.
+        """
         # banded bincounts to manage memory usage, then sieve out small objects before polygonizing.
 
         log.info("Converting results to GeoDataFrame")
@@ -472,8 +574,24 @@ class Deployer:
         return gdf
 
     @staticmethod
-    def save_geotiff(array, transform, crs, path, band=4096):
-        """Write a 2D array to a float32 GeoTIFF in strips of `band` rows, with NaN as nodata."""
+    def save_geotiff(
+        array: np.ndarray,
+        transform: Affine,
+        crs: rio.crs.CRS,
+        path: str | Path,
+        band: int = 4096) -> None:
+        """Write a float32 GeoTIFF in strips, using NaN as nodata.
+
+        Args:
+            array: Raster values to write.
+            transform: Affine transform for the raster.
+            crs: Raster coordinate reference system.
+            path: Destination GeoTIFF path.
+            band: Number of rows written per strip.
+
+        Returns:
+            None.
+        """
         h, w = array.shape
         with rio.open(path, "w", driver="GTiff", height=h, width=w, count=1, dtype="float32", crs=crs, 
                       transform=transform, nodata=np.nan, tiled=True, compress="deflate", BIGTIFF="IF_SAFER") as dst:
@@ -481,8 +599,17 @@ class Deployer:
                 chunk = np.asarray(array[r0:r0 + band], dtype=np.float32)
                 dst.write(chunk, 1, window=Window(0, r0, w, chunk.shape[0]))
 
-    def save_predictions(self, results, output_path):
-        """Save predictions.shp, plus unvetoed.npy and unvetoed.tif if requested, and return the predictions GeoDataFrame."""
+    def save_predictions(
+        self, results: dict[str, Any], output_path: str | Path) -> gpd.GeoDataFrame:
+        """Save polygon predictions and requested probability-map outputs.
+
+        Args:
+            results: Prediction products and georeferencing metadata.
+            output_path: Directory for generated files.
+
+        Returns:
+            Prediction polygons as a GeoDataFrame.
+        """
 
         log.info(f"Saving predictions to {output_path}")
         output_path = Path(output_path)
@@ -496,9 +623,14 @@ class Deployer:
 
         return gdf
 
-    def cleanup(self):
-        """Delete this run's temp/<run_id> folder."""
-        def report(func, path, exc_info):
+    def cleanup(self) -> None:
+        """Delete this run's temporary directory.
+
+        Returns:
+            None.
+        """
+        def report(func: Any, path: str, exc_info: Any) -> None:
+            """Report a failed temporary-file cleanup operation."""
             print(f"cleanup failed on {path}: {exc_info[1]}")
 
         if self.run_dir.exists():
@@ -509,7 +641,24 @@ class Deployer:
 class ResPredictor():
     """Predicts the probability map for one resolution: tiles the DEM, runs the model in batches and blends the overlapping tiles."""
 
-    def __init__(self, res, model, norm_stats, scratch_dir, cfg=None, dem_source=None):
+    def __init__(
+        self,
+        res: float,
+        model: ModelWrapper,
+        norm_stats: dict[str, Any],
+        scratch_dir: str | Path,
+        cfg: config.DeployConfig | None = None,
+        dem_source: WindowedDataSource | None = None) -> None:
+        """Initialize per-resolution tiling, model, and raster resources.
+
+        Args:
+            res: Prediction resolution in metres.
+            model: Loaded detector wrapper.
+            norm_stats: Detector input normalization statistics.
+            scratch_dir: Directory for temporary prediction maps.
+            cfg: Deployment settings; defaults to the active configuration.
+            dem_source: Optional pre-opened DEM data source.
+        """
 
         cfg = cfg or config.get()
         log.info(f"Initializing ResPredictor for resolution {res:g} m")
@@ -548,7 +697,14 @@ class ResPredictor():
         )
     # handles edges better than previous x and y position calculations. forces a tile at the edges.
     @staticmethod
-    def _axis_positions(axis_min, axis_max, tile_width_m, stride_m, overlap_m, resolution):
+    def _axis_positions(
+        axis_min: float,
+        axis_max: float,
+        tile_width_m: float,
+        stride_m: float,
+        overlap_m: float,
+        resolution: float) -> np.ndarray:
+        """Place tiles across an axis, including its far valid edge."""
         first = axis_min + overlap_m
         last = axis_max - overlap_m - tile_width_m
 
@@ -574,7 +730,14 @@ class ResPredictor():
 
     # cache derivaties and dem for entire x-extent of DEM region.
     # overlap is at 50%, so halves the amount of intensive calculations required.
-    def _make_row_strip(self, dem_source, y0, x_positions, tile_w_m, resolution):
+    def _make_row_strip(
+        self,
+        dem_source: WindowedDataSource,
+        y0: float,
+        x_positions: np.ndarray,
+        tile_w_m: float,
+        resolution: float) -> tuple[dict[str, Any], float]:
+        """Read a horizontal DEM strip and derive its feature bands."""
 
         res_value = np.log1p(resolution) / np.log1p(self.norm_stats["max_res"])
         
@@ -617,7 +780,13 @@ class ResPredictor():
         return strip, minx
 
     # get next x tile from y-horizontal strip
-    def _tile_from_strip(self, strip, strip_minx, x0, resolution):
+    def _tile_from_strip(
+        self,
+        strip: dict[str, Any],
+        strip_minx: float,
+        x0: float,
+        resolution: float) -> np.ndarray | None:
+        """Extract a tile from a row strip, skipping tiles with invalid pixels."""
         col0 = int(round((x0 - strip_minx) / resolution))
         col1 = col0 + self.tile_size
 
@@ -631,7 +800,12 @@ class ResPredictor():
             axis=0)
     
     # changed for batching approach for optimisation - takes long time to predict 1000kms^2
-    def predict(self):
+    def predict(self) -> tuple[np.ndarray, Affine, rio.crs.CRS, Path]:
+        """Predict and blend tiles into a georeferenced probability map.
+
+        Returns:
+            Probability map, affine transform, CRS, and temporary map path.
+        """
 
         log.info('creating data source for ResPredictor.predict (includes reprojection of DEM to target resolution)')
         resolution = self.res
@@ -704,7 +878,8 @@ class ResPredictor():
             batch_locs = [] 
 
             # Claude assistance with this function. optimising and batching by-hand was something i hadnt done before!
-            def flush_batch():
+            def flush_batch() -> None:
+                """Run inference for queued tiles and blend their predictions."""
                 # variable declared in nested function (has access to all internal variables.)
 
                 nonlocal predicted_tiles
@@ -727,7 +902,8 @@ class ResPredictor():
                 batch_tiles.clear()
                 batch_locs.clear()
 
-            def finalize(lo, hi):
+            def finalize(lo: int, hi: int) -> None:
+                """Normalize and write completed rows of the blended map."""
                 # band rows [lo, hi) are done, so divide and write them out
                 top = band_top + lo
                 a, b = max(top, 0), min(band_top + hi, h)
@@ -740,7 +916,8 @@ class ResPredictor():
                 out[ok] = p[ok] / wt[ok]
                 prob_map[a:b] = out
 
-            def advance_band(r):
+            def advance_band(r: int) -> None:
+                """Advance the output accumulator to a new raster row band."""
                 # called at the start of each strip, r is its top row in the raster
                 nonlocal acc, wband, band_top
                 new_acc = np.zeros((ts, w), dtype=np.float32)
@@ -801,13 +978,22 @@ class ResPredictor():
         return prob_map, transform, dem_source.crs, memmap_path
 
     @staticmethod
-    def handle_outliers(band):
+    def handle_outliers(band: np.ndarray) -> np.ndarray:
+        """Clip a feature band to its finite first and ninety-ninth percentiles.
+
+        Args:
+            band: Single raster feature band.
+
+        Returns:
+            The clipped band.
+        """
         lo, hi = np.nanpercentile(band, [1, 99])
         band = np.clip(band, lo, hi)
 
         return band
         
-    def _normalise_band(self, band, name):
+    def _normalise_band(self, band: np.ndarray, name: str) -> np.ndarray:
+        """Normalize and clip one feature band using training statistics."""
         band = band.astype(np.float32)
 
         band = self.handle_outliers(band)
@@ -824,7 +1010,8 @@ class ResPredictor():
 
         return np.clip(band, -20, 20) # same limits as training
     
-    def _prepare_tile(self, tile):
+    def _prepare_tile(self, tile: np.ndarray) -> np.ndarray:
+        """Normalize each feature band in a tile in place."""
 
         for i, name in enumerate(TILE_ORDER):   
             tile[i] = self._normalise_band(tile[i], name)
@@ -832,7 +1019,8 @@ class ResPredictor():
         return tile
     
     # weight centre of tiles (reduces edge artefacts)
-    def _tile_weight_kernel(self):
+    def _tile_weight_kernel(self) -> np.ndarray:
+        """Return the cached 2D window used to blend overlapping tiles."""
         # cached 
         if getattr(self, "_weight_kernel", None) is not None:
             return self._weight_kernel

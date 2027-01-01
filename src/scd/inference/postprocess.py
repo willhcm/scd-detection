@@ -1,6 +1,7 @@
 import gc
 import os
 from pathlib import Path
+from typing import Any
 
 from tqdm.auto import tqdm
 from skimage.measure import regionprops
@@ -17,7 +18,8 @@ _BANDS_TO_LOAD = ["DEM", "SLOPE", "RR", "LAPLACE"]
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
 class Object:
-    def __init__(self, object):
+    def __init__(self, object: Any) -> None:
+        """Wrap a region-properties record with veto-derived measurements."""
         self.object = object
         self.depth_width_ratio = None
         self.depth = None
@@ -26,12 +28,18 @@ class Object:
             if object.perimeter > 0 else 0.0
         )
 
-    def __getattr__(self, name):
+    def __getattr__(self, name: str) -> Any:
+        """Forward unknown attributes to the wrapped region-properties record."""
         if name == "object":
             raise AttributeError(name)
         return getattr(self.object, name)
 
-    def as_dict(self):
+    def as_dict(self) -> dict[str, float]:
+        """Return shape and veto-derived measurements as scalar values.
+
+        Returns:
+            Scalar measurements for the wrapped object.
+        """
         return {
             "circ": self.circularity,
             "depth_m": np.nan if self.depth is None else float(self.depth),
@@ -51,7 +59,20 @@ class PostProcessor:
     dem_dir: folder for the temporary reprojected DEM. Defaults to a new temp/<uuid>/DEM.
     """
 
-    def __init__(self, model, norm_stats=None, cfg=None, dem_dir=None):
+    def __init__(
+        self,
+        model: torch.nn.Module,
+        norm_stats: dict[str, Any] | None = None,
+        cfg: config.DeployConfig | None = None,
+        dem_dir: str | Path | None = None) -> None:
+        """Initialize veto inference and its DEM data source.
+
+        Args:
+            model: Trained veto classifier.
+            norm_stats: Normalization statistics saved with the classifier.
+            cfg: Deployment settings; defaults to the active configuration.
+            dem_dir: Optional directory for temporary reprojected DEM data.
+        """
 
         cfg = cfg or config.get()
         self.cfg = cfg
@@ -76,9 +97,12 @@ class PostProcessor:
         self.max_context_width_m = cfg.max_context_width_m
 
     @staticmethod
-    def _object_mask_for_bounds(obj, source_transform, bounds, output_size):
-
-        """Rasterise an object's pixels onto an output_size grid covering `bounds`."""
+    def _object_mask_for_bounds(
+        obj: Any,
+        source_transform: Any,
+        bounds: tuple[float, float, float, float],
+        output_size: int) -> np.ndarray:
+        """Rasterise an object's pixels onto a grid covering the requested bounds."""
 
         output_transform = from_bounds(*bounds, output_size, output_size)
 
@@ -118,7 +142,9 @@ class PostProcessor:
 
         return mask
 
-    def _make_tile(self, obj, transform, crs):
+    def _make_tile(
+        self, obj: Any, transform: Any, crs: Any) -> dict[str, Any] | None:
+        """Create normalized candidate and context inputs for veto scoring."""
 
         row_c, col_c = obj.centroid
         cx, cy = transform * (col_c, row_c)
@@ -137,7 +163,9 @@ class PostProcessor:
 
         candidate_width_m = 2.0 * diameter_m
 
-        def square_bounds(cx, cy, width):
+        def square_bounds(
+            cx: float, cy: float, width: float) -> tuple[float, float, float, float]:
+            """Create square bounds centered at a point."""
             half = width / 2.0
             return (
                 cx - half,
@@ -243,7 +271,8 @@ class PostProcessor:
 
 
     
-    def _prepare_scalars(self, scalars):
+    def _prepare_scalars(self, scalars: np.ndarray) -> np.ndarray:
+        """Normalize scalar features using the checkpoint statistics."""
         prepared = []
 
         for name, value in zip(VETO_SCALAR_NAMES, scalars):
@@ -263,7 +292,8 @@ class PostProcessor:
         return np.asarray(prepared, dtype=np.float32)
 
 
-    def _normalise(self, image):
+    def _normalise(self, image: np.ndarray) -> np.ndarray:
+        """Normalize and clip DEM-derived image bands."""
         band_indices = [VETO_BAND_INDEX[b] for b in _BANDS_TO_LOAD]
 
         # Exactly the same outlier handling as VetoDataset.
@@ -311,15 +341,26 @@ class PostProcessor:
 
 
     @staticmethod
-    def _apply_lut(lut, labeled, rows=2048):
+    def _apply_lut(
+        lut: np.ndarray, labeled: np.ndarray, rows: int = 2048) -> np.ndarray:
+        """Apply a label lookup table in row strips to bound memory use."""
         # lookup in strips so the int64 index copy never covers the whole raster
         out = np.empty(labeled.shape, dtype=lut.dtype)
         for i in range(0, labeled.shape[0], rows):
             out[i:i + rows] = lut[labeled[i:i + rows]]
         return out
 
-    def predict(self, results):
-        """Remove objects scoring below veto_threshold. Objects that can't be assessed are kept."""
+    def predict(self, results: dict[str, Any]) -> dict[str, Any]:
+        """Filter predicted objects with the veto model.
+
+        Objects that cannot be assessed are retained.
+
+        Args:
+            results: Prediction labels, transform, and coordinate reference system.
+
+        Returns:
+            Results with rejected labels removed and per-object features attached.
+        """
 
         labeled = results["predictions"]
         transform = results["transform"]
@@ -350,7 +391,8 @@ class PostProcessor:
             unit="obj",
             dynamic_ncols=True)
 
-        def flush_batch():
+        def flush_batch() -> None:
+            """Score the pending candidate batch and update rejection counts."""
             nonlocal accepted
             nonlocal rejected
             nonlocal predicted

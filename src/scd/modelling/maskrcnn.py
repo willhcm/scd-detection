@@ -1,6 +1,8 @@
 import random
 from pathlib import Path
 from collections import OrderedDict
+from collections.abc import Sequence
+from typing import Any
 
 import numpy as np
 from scipy.ndimage import label, find_objects
@@ -8,6 +10,7 @@ import cv2
 from matplotlib import image
 from torch.utils.data import Dataset
 import torch
+from torch import Tensor
 import torch.nn as nn
 from torchvision.models.detection import maskrcnn_resnet50_fpn
 from torchvision.models.detection.faster_rcnn import FastRCNNPredictor
@@ -25,7 +28,8 @@ _BANDS_TO_LOAD = ['DEM', 'DEM_SLOPE', 'RR', 'LAPLACE']
 class ResolutionFiLM(nn.Module):
     """Generates per-channel gamma and beta from a scalar resolution (feature-wise linear modulation)."""
 
-    def __init__(self, out_channels=256, hidden=64):
+    def __init__(self, out_channels: int = 256, hidden: int = 64) -> None:
+        """Initialize a network that predicts per-channel modulation values."""
         super().__init__()
         self.gen = nn.Sequential(
             nn.Linear(1, hidden),
@@ -37,7 +41,15 @@ class ResolutionFiLM(nn.Module):
         nn.init.zeros_(self.gen[-1].weight)
         nn.init.zeros_(self.gen[-1].bias)
 
-    def forward(self, cond):
+    def forward(self, cond: Tensor) -> tuple[Tensor, Tensor]:
+        """Generate gamma and beta features from resolution conditioning.
+
+        Args:
+            cond: Batch of normalized resolution values.
+
+        Returns:
+            Per-channel gamma and beta tensors.
+        """
         gamma, beta = self.gen(cond).chunk(2, dim=1)
         return gamma, beta
 
@@ -45,7 +57,8 @@ class ResolutionFiLM(nn.Module):
 class FiLMBackbone(nn.Module):
     """Wraps a backbone and FPN so every FPN level is modulated by the tile resolution before the RPN and ROI heads."""
 
-    def __init__(self, backbone_with_fpn, encode_resolution=True):
+    def __init__(self, backbone_with_fpn: Any, encode_resolution: bool = True) -> None:
+        """Wrap a feature-pyramid backbone with optional resolution conditioning."""
         super().__init__()
         print(f"FiLMBackbone: encode_resolution={encode_resolution}")
         self.body = backbone_with_fpn.body
@@ -58,11 +71,27 @@ class FiLMBackbone(nn.Module):
             self.film = None
         self._cond = None
 
-    def set_condition(self, cond):
+    def set_condition(self, cond: Tensor | None) -> None:
+        """Set the resolution values used to modulate the next forward pass.
+
+        Args:
+            cond: Normalized resolution value for each batch item.
+
+        Returns:
+            None.
+        """
         # cond: (B, 1) tensor, same device + batch order as the images
         self._cond = cond
 
-    def forward(self, x):
+    def forward(self, x: Tensor) -> dict[str, Tensor]:
+        """Extract and modulate a pyramid of image features.
+
+        Args:
+            x: Batched image tensor.
+
+        Returns:
+            Feature maps keyed by pyramid level.
+        """
         feats = self.body(x)
         if isinstance(feats, (list, tuple)):
             feats = OrderedDict(
@@ -84,7 +113,8 @@ class FiLMBackbone(nn.Module):
 
 
 class ConvNeXtV2FPN(nn.Module):
-    def __init__(self, in_channels=4, out_channels=256):
+    def __init__(self, in_channels: int = 4, out_channels: int = 256) -> None:
+        """Initialize a ConvNeXt V2 backbone with a feature pyramid."""
         super().__init__()
         self.body = create_convnextv2_encoder(in_channels, size='tiny')
         self.fpn = FeaturePyramidNetwork(
@@ -94,7 +124,15 @@ class ConvNeXtV2FPN(nn.Module):
         )
         self.out_channels = out_channels
 
-    def forward(self, x):
+    def forward(self, x: Tensor) -> dict[str, Tensor]:
+        """Return pyramid features for an input batch.
+
+        Args:
+            x: Batched image tensor.
+
+        Returns:
+            Feature maps keyed by pyramid level.
+        """
         features = self.body(x)
         features = OrderedDict(
             (str(index), feature) for index, feature in enumerate(features)
@@ -109,10 +147,18 @@ class MaskRCNN(nn.Module):
 
     def __init__(
         self,
-        num_classes=2,
-        staged=False,
-        image_size=800,
-        mode='train'):
+        num_classes: int = 2,
+        staged: bool = False,
+        image_size: int = 800,
+        mode: str = 'train') -> None:
+        """Initialize the detector and its resolution-conditioned backbone.
+
+        Args:
+            num_classes: Number of object classes including background.
+            staged: Whether staged backbone training is enabled.
+            image_size: Detector's minimum and maximum input size.
+            mode: ``"eval"`` skips downloading COCO head weights.
+        """
 
         super().__init__()
 
@@ -140,7 +186,7 @@ class MaskRCNN(nn.Module):
         # multiplies each named loss the model returns
         self.loss_weights = loss_weights or {}
 
-    def _load_coco_heads(self):
+    def _load_coco_heads(self) -> None:
         """Load COCO-pretrained RPN and ROI head weights."""
         state = MaskRCNN_ResNet50_FPN_Weights.COCO_V1.get_state_dict(progress=True)
         for name in ("rpn", "roi_heads"):
@@ -148,7 +194,12 @@ class MaskRCNN(nn.Module):
             getattr(self.model, name).load_state_dict(
                 {k.removeprefix(prefix): v for k, v in state.items() if k.startswith(prefix)})
 
-    def backbone_stage_modules(self):
+    def backbone_stage_modules(self) -> dict[str, tuple[nn.Module, ...]]:
+        """Return backbone modules grouped by staged-training name.
+
+        Returns:
+            Backbone modules keyed by training stage name.
+        """
         body = self.model.backbone.body
         return {"conv1": (body.stem_0, body.stem_1),
                 "layer1": (body.stages_0,),
@@ -156,7 +207,15 @@ class MaskRCNN(nn.Module):
                 "layer3": (body.stages_2,),
                 "layer4": (body.stages_3,)}
 
-    def set_training_stage(self, stage):
+    def set_training_stage(self, stage: int) -> None:
+        """Freeze or unfreeze backbone modules for one training stage.
+
+        Args:
+            stage: Training stage number from one through five.
+
+        Returns:
+            None.
+        """
 
         backbone = self.model.backbone
         backbone.requires_grad_(False)
@@ -180,7 +239,7 @@ class MaskRCNN(nn.Module):
             for m in layers[name]:
                 m.requires_grad_(True)
  
-    def _replace_heads(self, num_classes):
+    def _replace_heads(self, num_classes: int) -> None:
         """Replace the box and mask predictors to output num_classes."""
         box_in_features = self.model.roi_heads.box_predictor.cls_score.in_features
         self.model.roi_heads.box_predictor = FastRCNNPredictor(box_in_features, num_classes)
@@ -190,7 +249,21 @@ class MaskRCNN(nn.Module):
         self.model.roi_heads.mask_predictor = MaskRCNNPredictor(
             mask_in_features, mask_hidden_layers, num_classes)
 
-    def forward(self, images, resolutions= None , targets=None):
+    def forward(
+        self,
+        images: list[Tensor],
+        resolutions: Tensor | None = None,
+        targets: list[dict[str, Tensor]] | None = None) -> dict[str, Tensor] | list[dict[str, Tensor]]:
+        """Run detector inference or return weighted training losses.
+
+        Args:
+            images: Input image tensors.
+            resolutions: Normalized resolution feature for each image.
+            targets: Optional object labels and masks for training.
+
+        Returns:
+            Training loss values or per-image detection predictions.
+        """
         self.model.backbone.set_condition(resolutions)
 
         if self.training:
@@ -208,7 +281,13 @@ class MaskRCNNDataset(Dataset):
     """Loads .npz tiles as (image, target). The target holds boxes, labels, instance masks and normalised resolution."""
 
     # remove path checking for time optimisation
-    def __init__(self, all_paths, norm_stats, augment=True, min_instance_area=25,):
+    def __init__(
+        self,
+        all_paths: Sequence[str | Path],
+        norm_stats: dict[str, Any],
+        augment: bool = True,
+        min_instance_area: int = 25) -> None:
+        """Initialize tile paths and training normalization settings."""
 
         self.augment = augment
         self.paths = all_paths
@@ -220,11 +299,13 @@ class MaskRCNNDataset(Dataset):
         self.record_stats = True
         self.return_diagnostics = False
 
-    def __len__(self):
+    def __len__(self) -> int:
+        """Return the number of tile archives."""
         return len(self.paths)
 
-    def _mask_to_instances(self, mask):
-        """Split a binary mask into instances. Returns (boxes, labels, masks, areas, iscrowd)."""
+    def _mask_to_instances(
+        self, mask: np.ndarray) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor]:
+        """Split a binary mask into instance boxes, labels, masks, and areas."""
         binary = mask > 0
 
         labelled, n = label(binary)
@@ -270,7 +351,9 @@ class MaskRCNNDataset(Dataset):
 
         return boxes, labels, masks, areas, iscrowd
 
-    def _crop_zoom(self, image, mask, res):
+    def _crop_zoom(
+        self, image: np.ndarray, mask: np.ndarray, res: float) -> tuple[np.ndarray, np.ndarray, float]:
+        """Randomly crop and resize an image and mask together."""
         h, w = mask.shape
         s = random.uniform(0.7, 0.9)
         ch, cw = int(h * s), int(w * s)
@@ -291,7 +374,8 @@ class MaskRCNNDataset(Dataset):
         return image, mask, res * s
     
     # same augmentation changes as made in FPNCN
-    def _spatial_augment(self, image, mask, res):
+    def _spatial_augment(
+        self, image: np.ndarray, mask: np.ndarray, res: float) -> tuple[np.ndarray, np.ndarray, float]:
         """Apply the same random flips, rotation and crop-zoom to the image and mask. Crop-zoom also scales res."""
         image = image.copy()
         mask = mask.copy()
@@ -315,7 +399,7 @@ class MaskRCNNDataset(Dataset):
         return (np.ascontiguousarray(image), np.ascontiguousarray(mask), res)
 
     @staticmethod
-    def _augment_resolution(res_value):
+    def _augment_resolution(res_value: float) -> float:
 
         """Add Gaussian noise to the normalised log resolution, clipped to [0, 1]."""
         noise = np.random.normal(loc=0.0, scale=0.1)
@@ -324,7 +408,9 @@ class MaskRCNNDataset(Dataset):
         return resolution_augmented
     
 
-    def _normalise(self, image, li, band_indices):
+    def _normalise(
+        self, image: np.ndarray, li: dict[str, int], band_indices: list[int]) -> np.ndarray:
+        """Normalize and clip the four selected DEM feature bands."""
 
         # DEM
         dem = image[band_indices.index(li["DEM"])]
@@ -361,7 +447,8 @@ class MaskRCNNDataset(Dataset):
         return np.clip(out, -20, 20).astype(np.float32)
 
 
-    def __getitem__(self, idx):
+    def __getitem__(self, idx: int) -> tuple[Tensor, dict[str, Tensor]]:
+        """Load a tile and return its image and detector targets."""
         path = self.paths[idx]
         d = np.load(path, allow_pickle=True)
         res = float(d['res'])

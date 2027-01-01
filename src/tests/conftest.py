@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import numpy as np
 import pytest
 import rasterio as rio
@@ -8,12 +10,13 @@ from scd.utils.features import derive_dem_bands
 
 
 @pytest.fixture(scope="session", autouse=True)
-def init_system():
+def init_system() -> None:
+    """Initialize a small deterministic system configuration for tests."""
     system.init(cpu_count=2)
 
 
 @pytest.fixture
-def dem():
+def dem() -> np.ndarray:
     """Gentle slope with noise and a 3 m deep round depression in the middle."""
     rows, cols = np.mgrid[:200, :200]
     noise = np.random.default_rng(0).normal(0, 0.05, (200, 200))
@@ -21,7 +24,7 @@ def dem():
 
 
 @pytest.fixture
-def dem_path(tmp_path, dem):
+def dem_path(tmp_path: Path, dem: np.ndarray) -> Path:
     """The same DEM as a 1 m UTM GeoTIFF, with nodata in the top left corner."""
     data = dem.copy()
     data[:10, :10] = -9999
@@ -32,7 +35,7 @@ def dem_path(tmp_path, dem):
 
 
 @pytest.fixture
-def tile_dir(tmp_path, dem):
+def tile_dir(tmp_path: Path, dem: np.ndarray) -> Path:
     """Twelve small training tiles over three regions, half of them positive."""
     folder = tmp_path / "tiles"
     folder.mkdir()

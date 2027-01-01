@@ -2,9 +2,11 @@ import argparse
 import math
 import threading
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from collections.abc import Sequence
 from functools import partial
 from itertools import product
 from pathlib import Path
+from typing import Any
 
 import geopandas
 import pandas as pd
@@ -35,7 +37,16 @@ LEVELS = {
 _local = threading.local()
 
 
-def projected_grid(src):
+def projected_grid(
+    src: rasterio.io.DatasetReader) -> tuple[CRS, Any, int, int]:
+    """Calculate a north-up UTM grid covering a source raster.
+
+    Args:
+        src: Open source raster.
+
+    Returns:
+        Destination CRS, affine transform, width, and height.
+    """
     if src.crs is None:
         raise ValueError(f"Raster has no CRS: {src.name}")
 
@@ -58,7 +69,15 @@ def projected_grid(src):
     return target_crs, dst_transform, width, height
 
 
-def get_src(path):
+def get_src(path: str | Path) -> WarpedVRT:
+    """Open or reuse the thread-local UTM-warped raster for a path.
+
+    Args:
+        path: Source raster path.
+
+    Returns:
+        Thread-local warped raster view.
+    """
     cur = getattr(_local, "cur", None)
     if cur is None or cur[0] != path:
         if cur is not None:
@@ -82,14 +101,60 @@ def get_src(path):
     return _local.cur[2]
 
 
-def read_tile(src, col, row, foot, full, scale):
+def read_tile(
+    src: WarpedVRT,
+    col: float,
+    row: float,
+    foot: float,
+    full: int,
+    scale: float) -> np.ndarray:
+    """Read and resample one padded DEM tile, filling nodata with NaN.
+
+    Args:
+        src: Warped source raster.
+        col: Left pixel coordinate of the requested window.
+        row: Top pixel coordinate of the requested window.
+        foot: Window width and height in source pixels.
+        full: Requested output width and height.
+        scale: Output scale relative to native resolution.
+
+    Returns:
+        Resampled float32 tile with missing pixels represented by NaN.
+    """
     win = Window(col, row, foot, foot)
     method = Resampling.average if scale >= 1 else Resampling.cubic
     arr = src.read(1, window=win, out_shape=(full, full),
                    resampling=method, masked=True)
     return arr.astype("float32").filled(np.nan)
 
-def process_tile(job, path, scale, res, foot, full, tile_size, sigma_px, out_dir, max_zero=0.25):
+def process_tile(
+    job: tuple[str, float, float],
+    path: str,
+    scale: float,
+    res: float,
+    foot: float,
+    full: int,
+    tile_size: int,
+    sigma_px: int,
+    out_dir: Path,
+    max_zero: float = 0.25) -> tuple[float, float, float, float] | None:
+    """Derive and save a prepared tile, or skip it when it fails data checks.
+
+    Args:
+        job: Split name and source tile origin.
+        path: Source raster path.
+        scale: Scale relative to native resolution.
+        res: Tile resolution in metres.
+        foot: Source window size.
+        full: Padded output size.
+        tile_size: Interior tile size.
+        sigma_px: Smoothing scale used for residual relief.
+        out_dir: Dataset output directory.
+        max_zero: Maximum permitted fraction of zero pixels.
+
+    Returns:
+        Geographic tile bounds, or ``None`` if the tile is skipped.
+    """
     split, c, r = job
     src = get_src(path)
 
@@ -119,7 +184,15 @@ def process_tile(job, path, scale, res, foot, full, tile_size, sigma_px, out_dir
     return bounds
 
 
-def scale_shares(scales):
+def scale_shares(scales: Sequence[float]) -> dict[float, float]:
+    """Allocate sampling shares across native and scaled resolutions.
+
+    Args:
+        scales: Resolution multipliers included in the sampling plan.
+
+    Returns:
+        Sampling fraction assigned to each scale.
+    """
     if 1.0 not in scales or len(scales) == 1:
         return {s: 1 / len(scales) for s in scales}
 
@@ -131,13 +204,38 @@ def scale_shares(scales):
     return shares
 
 
-def grid_jobs(split, x0, x1, y0, y1, foot, step):
+def grid_jobs(
+    split: str, x0: float, x1: float, y0: float, y1: float, foot: float, step: float) -> list[tuple[str, float, float]]:
+    """Generate tile origins on a regular grid within a split rectangle.
+
+    Args:
+        split: Dataset split name.
+        x0: Left bound.
+        x1: Right bound.
+        y0: Top bound.
+        y1: Bottom bound.
+        foot: Tile footprint width and height.
+        step: Distance between adjacent tile origins.
+
+    Returns:
+        Split and x/y origins for each candidate tile.
+    """
     cols = np.arange(x0, x1 - foot + 1, step)
     rows = np.arange(y0, y1 - foot + 1, step)
     return [(split, float(c), float(r)) for c, r in product(cols, rows)]
 
 
-def partition(rect, items):
+def partition(
+    rect: tuple[float, float, float, float], items: Sequence[tuple[float, float]]) -> dict[float, tuple[float, float, float, float]]:
+    """Divide a rectangle among scales in proportion to their weights.
+
+    Args:
+        rect: Rectangle as x/y minimum and maximum bounds.
+        items: Scales paired with their area weights.
+
+    Returns:
+        Bounds assigned to each scale.
+    """
     if len(items) == 1:
         return {items[0][0]: rect}
 
@@ -153,7 +251,26 @@ def partition(rect, items):
     return {scale: head, **partition(tail, rest)}
 
 
-def plan_split(split, rect, scales, full, tile_size, stride_frac):
+def plan_split(
+    split: str,
+    rect: tuple[float, float, float, float],
+    scales: Sequence[float],
+    full: int,
+    tile_size: int,
+    stride_frac: float) -> dict[float, list[tuple[str, float, float]]]:
+    """Plan a split while retaining scales with enough candidate tiles.
+
+    Args:
+        split: Dataset split name.
+        rect: Split bounds in the projected raster.
+        scales: Candidate resolution multipliers.
+        full: Padded tile width in pixels.
+        tile_size: Interior tile width in pixels.
+        stride_frac: Tile stride as a fraction of its interior width.
+
+    Returns:
+        Tile jobs by scale.
+    """
     keep = sorted(set(scales), key=lambda s: (abs(math.log(s)), s))
     while keep:
         shares = scale_shares(keep)
@@ -173,21 +290,77 @@ def plan_split(split, rect, scales, full, tile_size, stride_frac):
     return {}
 
 
-def bounds_to_dms(bounds, crs, target_crs=CRS.from_epsg(4326)):
+def bounds_to_dms(
+    bounds: tuple[float, float, float, float],
+    crs: CRS,
+    target_crs: CRS = CRS.from_epsg(4326)) -> tuple[float, float, float, float]:
+    """Transform raster bounds to geographic longitude and latitude.
+
+    Args:
+        bounds: Raster bounds in the source CRS.
+        crs: Source coordinate reference system.
+        target_crs: Destination coordinate reference system.
+
+    Returns:
+        Geographic west, south, east, and north bounds.
+    """
     left, bottom, right, top = bounds
     longitudes, latitudes = transform(crs, target_crs, [left, right], [bottom, top])
     return (longitudes[0], latitudes[0], longitudes[1], latitudes[1])
 
 
-def write_gpkg(tiles, regions, gpkg):
+def write_gpkg(
+    tiles: geopandas.GeoDataFrame,
+    regions: geopandas.GeoDataFrame,
+    gpkg: str | Path) -> None:
+    """Write tile groupings and source regions to a GeoPackage.
+
+    Args:
+        tiles: Tile footprints with grouping metadata.
+        regions: Source-region footprints.
+        gpkg: Destination GeoPackage path.
+
+    Returns:
+        None.
+    """
     for layer, keys in LEVELS.items():
         merged = tiles.dissolve(by=keys, aggfunc={"n_tiles": "sum"})
         merged.reset_index(drop=keys is None).to_file(gpkg, layer=layer, driver="GPKG")
     regions.to_file(gpkg, layer="regions", driver="GPKG")
 
 
-def prepare_dataset(input_dir, output_dir, tile_size, stride_frac, sigma_px,
-                    max_zero, val_frac, scales, min_res, max_res, workers, use_threads):
+def prepare_dataset(
+    input_dir: str | Path,
+    output_dir: str | Path,
+    tile_size: int,
+    stride_frac: float,
+    sigma_px: int,
+    max_zero: float,
+    val_frac: float,
+    scales: Sequence[float],
+    min_res: float,
+    max_res: float,
+    workers: int,
+    use_threads: bool) -> None:
+    """Prepare train/validation tiles and spatial summaries from DEM rasters.
+
+    Args:
+        input_dir: Directory containing source GeoTIFFs.
+        output_dir: Destination for prepared tiles and metadata.
+        tile_size: Interior tile width and height in pixels.
+        stride_frac: Tile stride as a fraction of the interior size.
+        sigma_px: Gaussian scale used to derive residual-relief bands.
+        max_zero: Maximum permitted fraction of zero-valued interior pixels.
+        val_frac: Fraction of raster width reserved for validation.
+        scales: Multipliers applied to each raster's native resolution.
+        min_res: Minimum output resolution in metres.
+        max_res: Maximum output resolution in metres.
+        workers: Number of process or thread workers.
+        use_threads: Whether to use threads instead of processes.
+
+    Returns:
+        None.
+    """
     out_dir = Path(output_dir)
     for split in ("train", "val"):
         (out_dir / split).mkdir(parents=True, exist_ok=True)

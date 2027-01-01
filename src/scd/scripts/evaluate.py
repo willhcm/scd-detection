@@ -9,7 +9,12 @@ from scd.scripts.predict import main as predict
 REPO_ROOT = Path(__file__).resolve().parents[3]
 RESULTS_DIR = REPO_ROOT / "results"
 
-def parse():
+def parse() -> argparse.Namespace:
+    """Parse command-line options for baseline training and evaluation.
+
+    Returns:
+        Parsed command-line arguments.
+    """
     parser = argparse.ArgumentParser(description="Train and evaluate a baseline model.")
     parser.add_argument("--model", required=True, choices=["maskrcnn", "unet"], help="Baseline to train.")
     parser.add_argument("--root", required=True, help="Directory of .npz training tiles.")
@@ -20,7 +25,6 @@ def parse():
     parser.add_argument("--veto_model_state_path", type=Path, default=Path("models/BR/BrazilVetoer.pt"), help="Veto checkpoint, relative to the repository root.")
     parser.add_argument("--resolutions", type=float, nargs="+", default=[10, 15, 20, 25, 30], help="Resolutions in metres to run at.")
     parser.add_argument("--native_res", type=float, default=30, help="Resolution of the test DEM in metres.")
-    parser.add_argument("--staged", action="store_true", help="Unused: the Mask R-CNN baseline is always staged.")
     return parser.parse_args()
 
 

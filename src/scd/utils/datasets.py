@@ -1,6 +1,7 @@
 """Splits, sampling and normalisation stats for detector and veto training."""
 
 from pathlib import Path
+from typing import Any
 
 import geopandas as gpd
 import matplotlib.pyplot as plt
@@ -18,11 +19,19 @@ from scd.modelling.veto import VetoDataset
 from scd.modelling.maskrcnn import MaskRCNNDataset
 
 
-def label_objects(labels, centres=True):
+def label_objects(
+    labels: np.ndarray, centres: bool = True) -> tuple[np.ndarray, np.ndarray | None]:
     """Split a label raster into connected positive blobs.
 
     Returns the pixel area of each blob and, unless ``centres`` is False,
     their centres of mass as an (n, 2) array of (row, col).
+
+    Args:
+        labels: Raster containing positive object labels.
+        centres: Whether to calculate each object's centre of mass.
+
+    Returns:
+        Object areas and optional row/column centres.
     """
 
     if labels.ndim == 0 and labels.item() is None:  # background tile
@@ -45,7 +54,8 @@ class DatasetWrapper:
     Stats come from the training tiles only. Only the training set is augmented.
     """
 
-    def __init__(self, root_dir, seed=42):
+    def __init__(self, root_dir: str | Path, seed: int = 42) -> None:
+        """Initialize dataset paths and split state."""
         self.root_dir = Path(root_dir)
         self.seed = seed
         self.all_paths = []
@@ -56,18 +66,26 @@ class DatasetWrapper:
 
     def get_loaders(
         self,
-        folded_out_region,
-        batch_size,
-        random_train=False,
-        test_size=0.2,
-        num_workers=12,
-        pin_memory=False):
-
+        folded_out_region: str | None,
+        batch_size: int,
+        random_train: bool = False,
+        test_size: float = 0.2,
+        num_workers: int = 12,
+        pin_memory: bool = False) -> tuple[DataLoader, DataLoader]:
         """Build the training and validation loaders.
 
-        random_train: random split excluding folded_out_region. Otherwise that region is the validation set.
-        Training tiles are sampled by object diameter.
+        Args:
+            folded_out_region: Region used for validation, or excluded in random mode.
+            batch_size: Number of tiles per batch.
+            random_train: Whether to split the remaining tiles randomly.
+            test_size: Validation fraction used by the random split.
+            num_workers: Number of data-loader worker processes.
+            pin_memory: Whether to pin batches for accelerator transfer.
+
+        Returns:
+            Training and validation data loaders.
         """
+
         if num_workers < 0:
             raise ValueError("num_workers must be non-negative")
         if random_train and not 0.05 <= test_size <= 0.5:
@@ -91,8 +109,17 @@ class DatasetWrapper:
         val_loader = DataLoader(val_set, shuffle=False, **loader_args)
         return train_loader, val_loader
 
-    def generate_random_split(self, test_size=0.2, exclude_region=None):
-        """Random split, optionally leaving exclude_region out of both sets. Returns (train, val) datasets."""
+    def generate_random_split(
+        self, test_size: float = 0.2, exclude_region: str | None = None) -> tuple[MaskRCNNDataset, MaskRCNNDataset]:
+        """Create a random training/validation split.
+
+        Args:
+            test_size: Fraction of tiles reserved for validation.
+            exclude_region: Optional region excluded from both splits.
+
+        Returns:
+            Training and validation datasets.
+        """
         paths = sorted(self.root_dir.glob("*.npz"))
 
         if exclude_region:
@@ -103,8 +130,16 @@ class DatasetWrapper:
         train_paths, val_paths = train_test_split(paths, test_size=test_size, random_state=self.seed)
         return self._prepare(train_paths, val_paths)
 
-    def generate_dataset(self, folded_out_region):
-        """Split into training and validation sets by region. Returns (train, val) datasets."""
+    def generate_dataset(
+        self, folded_out_region: str | None) -> tuple[MaskRCNNDataset, MaskRCNNDataset]:
+        """Split tiles by region for training and validation.
+
+        Args:
+            folded_out_region: Region used for validation.
+
+        Returns:
+            Training and validation datasets.
+        """
         paths = sorted(self.root_dir.glob("*.npz"))
         self.all_paths = paths
 
@@ -115,7 +150,9 @@ class DatasetWrapper:
         print(f"Validating on {len(val_paths)} tiles from region {folded_out_region}.")
         return self._prepare(train_paths, val_paths)
     
-    def _prepare(self, train_paths, val_paths):
+    def _prepare(
+        self, train_paths: list[Path], val_paths: list[Path]) -> tuple[MaskRCNNDataset, MaskRCNNDataset]:
+        """Create normalized training and validation datasets."""
         self.train_paths, self.val_paths = train_paths, val_paths
         self.test_paths = val_paths
 
@@ -125,7 +162,8 @@ class DatasetWrapper:
             MaskRCNNDataset(self.val_paths, self.normalization_stats, augment=False),
         )
 
-    def _diameter_weighted_sampler(self, paths, alpha=0.5, neg_frac=0.7):
+    def _diameter_weighted_sampler(
+        self, paths: list[Path], alpha: float = 0.5, neg_frac: float = 0.7) -> WeightedRandomSampler:
         """Sample tiles by the inverse frequency of their largest object's diameter.
 
         alpha: strength of the balancing, 0 for none.
@@ -153,12 +191,21 @@ class DatasetWrapper:
         return WeightedRandomSampler(w, num_samples=len(paths), replacement=True)
 
     @staticmethod
-    def _tile_meta(path):
+    def _tile_meta(path: str | Path) -> dict[str, Any]:
+        """Read metadata fields from one detector-tile archive."""
         with np.load(path, allow_pickle=True) as tile:
             return {key: tile[key].item() for key in ("res", "region", "positive")}
 
-    def get_depression_centres(self, tile):
-        """Centres of the positive blobs in a loaded tile, in the tile's CRS."""
+    def get_depression_centres(
+        self, tile: np.lib.npyio.NpzFile) -> list[tuple[float, float]]:
+        """Return positive-blob centres in the tile's coordinate system.
+
+        Args:
+            tile: Loaded tile archive containing labels and bounds.
+
+        Returns:
+            Centre coordinates in x/y order.
+        """
         labels = np.squeeze(tile["labels"])
         minx, miny, maxx, maxy = tile["bounds"]
         h, w = labels.shape
@@ -168,7 +215,15 @@ class DatasetWrapper:
         yres = (maxy - miny) / h
         return [(minx + (c + 0.5) * xres, maxy - (r + 0.5) * yres) for r, c in centres]
 
-    def create_hdf5_dataset(self, output_path):
+    def create_hdf5_dataset(self, output_path: str | Path) -> None:
+        """Write all tile arrays to an HDF5 dataset.
+
+        Args:
+            output_path: Destination HDF5 path.
+
+        Returns:
+            None.
+        """
         paths = sorted(self.root_dir.glob("*.npz"))
 
         for path in paths:
@@ -196,8 +251,15 @@ class DatasetWrapper:
                                              chunks=(1, *shape), compression="lzf")
                         f[key][i] = value
 
-    def create_shapefile(self, output_path):
-        """Export depression centres from every positive tile for inspection in a GIS."""
+    def create_shapefile(self, output_path: str | Path) -> None:
+        """Export depression centres from positive tiles for GIS inspection.
+
+        Args:
+            output_path: Destination shapefile path.
+
+        Returns:
+            None.
+        """
         frames = []
         for path in self.all_paths:
             with np.load(path, allow_pickle=True) as tile:
@@ -236,14 +298,33 @@ class DatasetWrapper:
 class VetoDatasetWrapper():
     """Builds veto splits, loaders and normalisation stats from candidate .npz files."""
 
-    def __init__(self, root):
-        """root: directory of candidate .npz files."""
+    def __init__(self, root: str | Path) -> None:
+        """Initialize the veto-candidate dataset wrapper.
+
+        Args:
+            root: Directory containing candidate archives.
+        """
         self.root = Path(root)
         self.seed = 42
         self.normalization_stats = {}
 
-    def get_loaders(self, random_train=True, folded_out_region=None, batch_size=16, num_workers=12):
-        """Build loaders from a random 80/20 split, or hold out folded_out_region if random_train is False."""
+    def get_loaders(
+        self,
+        random_train: bool = True,
+        folded_out_region: str | None = None,
+        batch_size: int = 16,
+        num_workers: int = 12) -> tuple[DataLoader, DataLoader]:
+        """Build training and validation loaders for veto candidates.
+
+        Args:
+            random_train: Whether to use a random 80/20 split.
+            folded_out_region: Region held out when using a regional split.
+            batch_size: Number of candidates per batch.
+            num_workers: Number of data-loader worker processes.
+
+        Returns:
+            Training and validation data loaders.
+        """
         
         all_paths = list(self.root.glob('*.npz'))
 
@@ -274,12 +355,20 @@ class VetoDatasetWrapper():
         val_loader = DataLoader(val_set, shuffle=False, **loader_args)
         return train_loader, val_loader
 
-    def _get_region(self, path):
+    def _get_region(self, path: str | Path) -> str:
         """Read a candidate's region."""
         with np.load(path, allow_pickle=True) as tile:
             return tile["region"].item()
 
-    def create_hdf5_dataset(self, output_path):
+    def create_hdf5_dataset(self, output_path: str | Path) -> None:
+        """Write candidate arrays from all archives into HDF5.
+
+        Args:
+            output_path: Destination HDF5 path.
+
+        Returns:
+            None.
+        """
         paths = sorted(self.root.glob("*.npz"))
 
         with h5py.File(output_path, "w") as f:
@@ -298,7 +387,8 @@ class VetoDatasetWrapper():
                                              chunks=(1, *shape), compression="lzf")
                         f[key][i] = value
 
-    def _estimate_normalisation_stats(self, n_samples_per_tile=5000, seed=42):
+    def _estimate_normalisation_stats(
+        self, n_samples_per_tile: int = 5000, seed: int = 42) -> dict[str, Any]:
         """Median and IQR of each band and scalar from the training candidates, plus the list of regions."""
 
         channels = ['DEM', 'SLOPE', 'RR', 'LAPLACE']
@@ -311,10 +401,13 @@ class VetoDatasetWrapper():
         samples = {name: [] for name in channels}
         regions = set()
 
-        def get_dem_data(s, branch):
+        def get_dem_data(
+            s: np.lib.npyio.NpzFile, branch: str) -> dict[str, np.ndarray]:
+            """Select DEM-derived bands from one archive branch."""
             return {'DEM': s[branch][VETO_BAND_INDEX['DEM']], 'SLOPE': s[branch][VETO_BAND_INDEX['SLOPE']], 'RR': s[branch][VETO_BAND_INDEX['RR']], 'LAPLACE': s[branch][VETO_BAND_INDEX['LAPLACE']]}
 
-        def get_dem_stats(s, branch):
+        def get_dem_stats(s: np.lib.npyio.NpzFile, branch: str) -> None:
+            """Collect valid image and scalar samples from one crop."""
             img_data = get_dem_data(s, branch)
             scalar_data = s['scalar_features']
             scalars = {name: scalar_data[i] for i, name in enumerate(scalar_names)}

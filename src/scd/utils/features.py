@@ -1,6 +1,10 @@
 import numpy as np # 
+from pathlib import Path
+from collections.abc import Sequence
+from typing import Any
 from scipy.ndimage import gaussian_filter, laplace, sobel
 import pyproj
+from pyproj import CRS
 from scipy.ndimage import distance_transform_edt
 from skimage.measure import perimeter
 
@@ -15,27 +19,62 @@ VETO_SCALAR_NAMES = (
 VETO_BAND_INDEX = {"DEM": 0, "SLOPE": 1, "RR": 2, "LAPLACE": 3, "MASK": 4}
 DEFAULT_FEATURES = ["DEM", "DEM_SLOPE", "RR", "LAPLACE"]
 
-def _prepared_tile_resolution(archive):
+def _prepared_tile_resolution(archive: np.lib.npyio.NpzFile) -> float:
+    """Read the resolution stored in a prepared tile archive."""
     return float(archive["res"])
 
 
-def dem_slope(dem):
+def dem_slope(dem: np.ndarray) -> np.ndarray:
+    """Calculate the gradient magnitude of a DEM.
+
+    Args:
+        dem: Elevation raster.
+
+    Returns:
+        Float32 slope-magnitude raster.
+    """
     sx = sobel(dem, axis=0)
     sy = sobel(dem, axis=1)
     return np.sqrt(sx ** 2 + sy ** 2).astype(np.float32)
 
 
-def residual_relief(dem, sigma_px):
+def residual_relief(dem: np.ndarray, sigma_px: float) -> np.ndarray:
+    """Subtract a Gaussian-smoothed DEM to derive residual relief.
+
+    Args:
+        dem: Elevation raster.
+        sigma_px: Gaussian smoothing standard deviation in pixels.
+
+    Returns:
+        Float32 residual-relief raster.
+    """
     dem = np.asarray(dem, dtype=np.float64)
     smooth = gaussian_filter(dem, sigma=sigma_px)
     return (dem - smooth).astype(np.float32)
 
 
-def dem_laplacian(dem):
+def dem_laplacian(dem: np.ndarray) -> np.ndarray:
+    """Calculate the Laplacian feature band for a DEM.
+
+    Args:
+        dem: Elevation raster.
+
+    Returns:
+        Float32 Laplacian raster.
+    """
     return laplace(dem).astype(np.float32)
 
 
-def derive_dem_bands(dem, sigma_px=15):
+def derive_dem_bands(dem: np.ndarray, sigma_px: float = 15) -> np.ndarray:
+    """Stack elevation, slope, residual-relief, and Laplacian bands.
+
+    Args:
+        dem: Elevation raster.
+        sigma_px: Gaussian smoothing standard deviation for residual relief.
+
+    Returns:
+        Four feature bands in the package's standard order.
+    """
     dem = np.asarray(dem, dtype=np.float32)
     return np.stack(
         (
@@ -48,13 +87,21 @@ def derive_dem_bands(dem, sigma_px=15):
 
 
 def estimate_normalization_stats(
-    paths,
-    n_pixels_per_tile=10000,
-    seed=42):
+    paths: Sequence[str | Path],
+    n_pixels_per_tile: int = 10000,
+    seed: int = 42) -> dict[str, Any]:
     """Median and IQR of each band, plus the maximum resolution, from up to 1000 training tiles.
 
     DEM is centred on each tile's median and slope is fourth-rooted.
     Values are clipped to the 1st and 99th percentiles.
+
+    Args:
+        paths: Prepared tile archives used to estimate statistics.
+        n_pixels_per_tile: Maximum number of valid pixels sampled per tile.
+        seed: Seed for reproducible tile and pixel sampling.
+
+    Returns:
+        Per-band median/IQR statistics and the maximum observed resolution.
     """
 
     if not paths:
@@ -157,8 +204,18 @@ def estimate_normalization_stats(
 
     return stats
 
-def handle_outliers(image, li, band_indices):
-    """Fill non-finite pixels with the band median and clip each band to its 1st and 99th percentiles. Edits image in place."""
+def handle_outliers(
+    image: np.ndarray, li: dict[str, int], band_indices: Sequence[int]) -> np.ndarray:
+    """Fill and clip feature bands in place.
+
+    Args:
+        image: Feature image with bands on its first axis.
+        li: Mapping from feature name to image band index.
+        band_indices: Indices of bands to process.
+
+    Returns:
+        The updated feature image.
+    """
     for band in ['DEM', 'SLOPE', 'RR', 'LAPLACE']:
 
         if band == 'SLOPE':
@@ -188,7 +245,7 @@ def handle_outliers(image, li, band_indices):
     return image
 
 
-def _make_annulus(mask):
+def _make_annulus(mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Ring around the candidate, sized relative to its equivalent radius.
 
     Returns the mask (with a centre pixel set if it was empty) and the ring.
@@ -212,7 +269,7 @@ def _make_annulus(mask):
 
     return mask, annulus
 
-def _fill_nodata(dem):
+def _fill_nodata(dem: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
     """Replace non-finite pixels with the median. None if nothing is finite."""
     dem = np.asarray(dem)
     valid = np.isfinite(dem)
@@ -223,22 +280,34 @@ def _fill_nodata(dem):
     return filled, valid
 
 
-def _circularity(mask):
+def _circularity(mask: np.ndarray) -> float:
+    """Calculate mask circularity from its area and perimeter."""
     p = perimeter(mask)
     return 4 * np.pi * np.count_nonzero(mask) / p**2 if p else 0.0
 
 
 def build_veto_data(
-    context,
-    context_mask,
-    context_width_m,
-    candidate_diameter_m,
-    candidate,
-    candidate_mask):
+    context: np.ndarray,
+    context_mask: np.ndarray,
+    context_width_m: float,
+    candidate_diameter_m: float,
+    candidate: np.ndarray,
+    candidate_mask: np.ndarray) -> dict[str, np.ndarray] | None:
 
     """Band images, scalar features and mask for one candidate.
 
     Returns None if either DEM crop has no finite pixels.
+
+    Args:
+        context: Broader DEM crop around the candidate.
+        context_mask: Candidate footprint within the context crop.
+        context_width_m: Ground width represented by the context crop.
+        candidate_diameter_m: Candidate diameter in metres.
+        candidate: DEM crop for the candidate.
+        candidate_mask: Candidate footprint in its local crop.
+
+    Returns:
+        Feature arrays for the candidate, or ``None`` if a crop has no valid data.
     """
     context_data = _fill_nodata(context)
     candidate_data = _fill_nodata(candidate)
@@ -285,7 +354,21 @@ def build_veto_data(
     }
 
 
-def x_y_to_long_lat(x, y, current_crs, target_crs="EPSG:4326"):
-    """Reproject a point. Returns (lon, lat) for the default target."""
+def x_y_to_long_lat(
+    x: float,
+    y: float,
+    current_crs: str | int | CRS,
+    target_crs: str | int | CRS = "EPSG:4326") -> tuple[float, float]:
+    """Reproject a point between coordinate systems.
+
+    Args:
+        x: Point's horizontal coordinate in the source CRS.
+        y: Point's vertical coordinate in the source CRS.
+        current_crs: Source coordinate reference system.
+        target_crs: Destination coordinate reference system.
+
+    Returns:
+        Reprojected coordinates in x/y order.
+    """
     transformer = pyproj.Transformer.from_crs(current_crs, target_crs, always_xy=True)
     return transformer.transform(x, y)

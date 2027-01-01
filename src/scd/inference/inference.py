@@ -2,6 +2,7 @@ import os
 from pathlib import Path
 import subprocess
 from dataclasses import replace
+from typing import Any
 
 import rasterio as rio 
 
@@ -25,17 +26,32 @@ class SCDModel():
     requested_returns: must include 'predictions', 'transform' and 'crs'. Add 'unvetoed' for the merged map from before the veto.
     """
 
-    def __init__(self, 
-                MaskRCNN_model_state, 
-                dem_path:Path, 
-                device:str,
-                resolutions:list, 
-                out_path:Path,
-                veto_model_state=None, 
-                hyperparams=None,
-                run_name=None,
-                to_veto=True, 
-                requested_returns=None):
+    def __init__(
+        self,
+        MaskRCNN_model_state: dict[str, Any],
+        dem_path: Path,
+        device: str,
+        resolutions: list[float],
+        out_path: Path,
+        veto_model_state: dict[str, Any] | None = None,
+        hyperparams: dict[str, Any] | None = None,
+        run_name: str | None = None,
+        to_veto: bool = True,
+        requested_returns: set[str] | None = None) -> None:
+        """Configure an inference run.
+
+        Args:
+            MaskRCNN_model_state: Detector checkpoint and normalization data.
+            dem_path: DEM raster or directory of tiles to mosaic.
+            device: Inference device, such as ``"cpu"`` or ``"cuda"``.
+            resolutions: Search resolutions in metres.
+            out_path: Directory for prediction outputs.
+            veto_model_state: Optional veto checkpoint.
+            hyperparams: Overrides for deployment configuration fields.
+            run_name: Name recorded in output metadata.
+            to_veto: Whether to apply the veto classifier.
+            requested_returns: Prediction products to retain and save.
+        """
 
         if to_veto and veto_model_state is None:
             raise ValueError("to_veto is True but no veto_model_state was given.")
@@ -57,18 +73,26 @@ class SCDModel():
 
 
 
-    def set_params(self, **params):
-        """Override DeployConfig fields and rebuild the deployer."""
+    def set_params(self, **params: Any) -> None:
+        """Override deployment settings and rebuild the deployer.
+
+        Args:
+            **params: Deployment configuration fields to replace.
+
+        Returns:
+            None.
+        """
         self.deployer.cleanup() # the old deployer's temporary files are no longer needed
         self.config = replace(self.config, **params)
         config.use(self.config)
         self.deployer = Deployer(self.MaskRCNN_model_state, self.veto_model_state)
 
-    def predict(self):
+    def predict(self) -> dict[str, Any]:
         """Run inference, save the requested outputs and append run metadata to covered_bounds.txt.
 
-        Returns the results dict from Deployer.sweep, without 'predictions', which is removed once it has been polygonised.
-        Scratch files are always removed afterwards.
+        Returns:
+            Deployer results after saving; the predictions raster is removed
+            after polygonization.
         """
 
         print('Running SCD model prediction...')
@@ -88,7 +112,10 @@ class SCDModel():
         return results
 
     # Private
-    def _create_deployer(self, hyperparams, requested_returns):
+    def _create_deployer(
+        self,
+        hyperparams: dict[str, Any] | None,
+        requested_returns: set[str] | None) -> Deployer:
         """Initialise the config and build a Deployer."""
 
         config.init(
@@ -103,7 +130,7 @@ class SCDModel():
         self.config = config.get()
         return Deployer(self.MaskRCNN_model_state, self.veto_model_state)
 
-    def _resolve_data_source(self, dem_path):
+    def _resolve_data_source(self, dem_path: Path) -> Path:
         """Return the DEM path, mosaicking first if given a directory."""
 
         if os.path.isfile(dem_path):
@@ -118,7 +145,7 @@ class SCDModel():
         else:
             raise TypeError('Please input a valid file or directory as a PosixPath')
 
-    def _build_dem(self, dem_dir):
+    def _build_dem(self, dem_dir: str | Path) -> Path:
         """Mosaic every .tif in dem_dir into merged.tif with gdalwarp and return its path."""
 
         dem_dir = Path(dem_dir)

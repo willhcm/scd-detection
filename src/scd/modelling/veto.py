@@ -1,9 +1,12 @@
 import random
+from pathlib import Path
+from typing import Any, Sequence
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import numpy as np
+from torch import Tensor
 from torch.utils.data import Dataset
 
 from scd.utils.features import handle_outliers, VETO_SCALAR_NAMES, VETO_BAND_INDEX
@@ -12,14 +15,24 @@ from scd.modelling.vit import ViTEncoder
 _BANDS_TO_LOAD = ['DEM', 'SLOPE', 'RR', 'LAPLACE']
 
 class MaskAttnPool(nn.Module):
-    def __init__(self, dim, floor=1e-4):
+    def __init__(self, dim: int, floor: float = 1e-4) -> None:
+        """Initialize mask-weighted attention pooling."""
         super().__init__()
         self.floor = floor
         self.score = nn.Conv2d(dim, 1, 1)
         nn.init.zeros_(self.score.weight)
         nn.init.zeros_(self.score.bias)
 
-    def forward(self, feats, mask):
+    def forward(self, feats: Tensor, mask: Tensor) -> Tensor:
+        """Pool spatial features using the candidate mask.
+
+        Args:
+            feats: Spatial feature map.
+            mask: Candidate mask aligned to the feature map.
+
+        Returns:
+            Mask-weighted feature vector.
+        """
         if mask.ndim == 3:
             mask = mask.unsqueeze(1)
         mask = F.interpolate(mask.float(), size=feats.shape[-2:], mode="area")
@@ -30,16 +43,38 @@ class MaskAttnPool(nn.Module):
 
 class GradReverse(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, x, lam):
+    def forward(
+        ctx: torch.autograd.function.FunctionCtx, x: Tensor, lam: float) -> Tensor:
+        """Pass features through unchanged while recording the reversal scale.
+
+        Args:
+            ctx: Autograd context for the backward pass.
+            x: Input features.
+            lam: Gradient-reversal strength.
+
+        Returns:
+            The input feature tensor.
+        """
         ctx.lam = lam
         return x.view_as(x)
 
     @staticmethod
-    def backward(ctx, grad):
+    def backward(
+        ctx: torch.autograd.function.FunctionCtx, grad: Tensor) -> tuple[Tensor, None]:
+        """Reverse the feature gradient for adversarial training.
+
+        Args:
+            ctx: Context containing the reversal strength.
+            grad: Gradient received from the next layer.
+
+        Returns:
+            Reversed feature gradient and no gradient for the scale.
+        """
         return -ctx.lam * grad, None
     
 class ScalarFiLM(nn.Module):
-    def __init__(self, dim, n_scalars=4, hidden=256):
+    def __init__(self, dim: int, n_scalars: int = 4, hidden: int = 256) -> None:
+        """Initialize scalar- and mask-conditioned feature modulation."""
         super().__init__()
         self.norm = nn.GroupNorm(32, dim, affine=False)
         self.embed = nn.Sequential(
@@ -71,7 +106,17 @@ class ScalarFiLM(nn.Module):
             nn.GELU(),
             nn.Conv2d(dim, dim, 1))
 
-    def forward(self, x, s, m):
+    def forward(self, x: Tensor, s: Tensor, m: Tensor) -> Tensor:
+        """Condition feature maps on scalar values and a candidate mask.
+
+        Args:
+            x: Feature map to modulate.
+            s: Candidate scalar features.
+            m: Candidate mask.
+
+        Returns:
+            Residual feature map after modulation.
+        """
         if m.ndim == 3:
             m = m.unsqueeze(1)
         cond = torch.cat([self.embed(s), self.mask_encoder(m.float())], dim=1)
@@ -86,7 +131,18 @@ class Vetoer(nn.Module):
     Returns (logits, region logits). The region head is adversarial and only used in training.
     """
 
-    def __init__(self, n_regions, n_scalars=len(VETO_SCALAR_NAMES), pretrained_encoder=None):
+    def __init__(
+        self,
+        n_regions: int,
+        n_scalars: int = len(VETO_SCALAR_NAMES),
+        pretrained_encoder: str | Path | None = None) -> None:
+        """Initialize the candidate classifier and adversarial region head.
+
+        Args:
+            n_regions: Number of training regions.
+            n_scalars: Number of scalar candidate features.
+            pretrained_encoder: Optional encoder checkpoint to load.
+        """
         super().__init__()
         self.encoder = ViTEncoder(in_channels=4)
         dim = self.encoder.embed_dim
@@ -104,7 +160,25 @@ class Vetoer(nn.Module):
         
         self.pool = MaskAttnPool(dim)
 
-    def forward(self, local, local_mask, broad, scalar_features, lam=0.05):
+    def forward(
+        self,
+        local: Tensor,
+        local_mask: Tensor,
+        broad: Tensor,
+        scalar_features: Tensor,
+        lam: float = 0.05) -> tuple[Tensor, Tensor]:
+        """Return candidate and region logits for local/context crop batches.
+
+        Args:
+            local: Candidate crop batch.
+            local_mask: Candidate mask batch.
+            broad: Broader context crop batch.
+            scalar_features: Candidate scalar-feature batch.
+            lam: Gradient-reversal strength for the region head.
+
+        Returns:
+            Candidate logits and adversarial region logits.
+        """
         local_map = self.film(self.encoder(local), scalar_features, local_mask)
         broad_map = self.encoder(broad)
 
@@ -119,9 +193,16 @@ class VetoDataset(Dataset):
 
     def __init__(
         self,
-        paths,
-        norm_stats,
-        augment=False):
+        paths: Sequence[str | Path],
+        norm_stats: dict[str, Any],
+        augment: bool = False) -> None:
+        """Initialize candidate loading, normalization, and augmentation.
+
+        Args:
+            paths: Candidate archive paths.
+            norm_stats: Per-band and per-scalar normalization statistics.
+            augment: Whether to apply random spatial and scalar augmentation.
+        """
 
         self.paths = list(paths)
         self.norm_stats = norm_stats
@@ -129,10 +210,17 @@ class VetoDataset(Dataset):
 
         self.build_region_map()
 
-    def __len__(self):
+    def __len__(self) -> int:
+        """Return the number of candidate archives."""
         return len(self.paths)
     
-    def _augment(self, context, candidate, scalars, candidate_mask, sigma=0.5):
+    def _augment(
+        self,
+        context: np.ndarray,
+        candidate: np.ndarray,
+        scalars: np.ndarray,
+        candidate_mask: np.ndarray,
+        sigma: float = 0.5) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         """Apply the same random flips and rotation to both crops and the mask, and add small Gaussian noise to the scalars."""
 
         context = context.copy()
@@ -144,7 +232,8 @@ class VetoDataset(Dataset):
         flip_y = random.random() > 0.5
         k = random.choice([0, 1, 2, 3])
 
-        def transform(image):
+        def transform(image: np.ndarray) -> np.ndarray:
+            """Apply the sampled spatial transforms to one array."""
             if flip_x:
                 image = image[..., ::-1]
             if flip_y:
@@ -162,7 +251,15 @@ class VetoDataset(Dataset):
 
         return (context, candidate, scalars, candidate_mask)
 
-    def prepare_scalars(self, scalars):
+    def prepare_scalars(self, scalars: Sequence[float] | np.ndarray) -> list[float]:
+        """Normalize scalar features using the configured training statistics.
+
+        Args:
+            scalars: Raw scalar candidate features.
+
+        Returns:
+            Normalized scalar values.
+        """
         prepared = []
         for name, value in zip(VETO_SCALAR_NAMES, scalars):
             if np.isfinite(value):
@@ -177,7 +274,9 @@ class VetoDataset(Dataset):
             prepared.append(value)
         return prepared
 
-    def _normalise(self, image, li, band_indices):
+    def _normalise(
+        self, image: np.ndarray, li: dict[str, int], band_indices: list[int]) -> np.ndarray:
+        """Normalize and clip the selected DEM feature bands."""
 
         # DEM
         dem = image[band_indices.index(li["DEM"])]
@@ -213,16 +312,24 @@ class VetoDataset(Dataset):
         out = np.stack([dem_rel, slope, rr, laplace], axis=0)
         return np.clip(out, -20, 20).astype(np.float32)
 
-    def build_region_map(self):
+    def build_region_map(self) -> None:
+        """Map each known region name to its training label.
+
+        Returns:
+            None.
+        """
         self.region_map = {}
         regions = self.norm_stats['regions']
         for i, region in enumerate(regions):
             self.region_map[region] = i
 
-    def _region_to_int_label(self, region):
+    def _region_to_int_label(self, region: str) -> int:
+        """Return a region label, or ``-1`` for an unseen region."""
         return self.region_map.get(region, -1)
 
-    def __getitem__(self, idx):
+    def __getitem__(
+        self, idx: int) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor, Tensor]:
+        """Load and prepare one candidate sample."""
 
         path = self.paths[idx]
 

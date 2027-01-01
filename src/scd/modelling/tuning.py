@@ -1,6 +1,8 @@
 import itertools
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from pathlib import Path
 from threading import Lock
+from typing import Any
 
 import numpy as np
 import optuna 
@@ -11,24 +13,49 @@ from shapely.geometry import box
 
 from scd.inference.inference import SCDModel
 
-def bbox_iou(a, b):
+def bbox_iou(a: Any, b: Any) -> float:
+    """Calculate intersection-over-union for two geometries.
+
+    Args:
+        a: First geometry.
+        b: Second geometry.
+
+    Returns:
+        Area of intersection divided by area of union.
+    """
     inter = a.intersection(b).area
     return inter / (a.area + b.area - inter)
 
 class Tuner():
 
-    def __init__(self,
-                model=None,
-                dem_path=None,
-                device="cpu",
-                resolutions=None,
-                out_path=None,
-                run_name=None,
-                veto_model_state=None,
-                hyperparams=None,
-                to_veto=True,
-                label_path=None,
-                areas=None):
+    def __init__(
+        self,
+        model: dict[str, Any] | None = None,
+        dem_path: str | Path | None = None,
+        device: str = "cpu",
+        resolutions: list[float] | None = None,
+        out_path: str | Path | None = None,
+        run_name: str | None = None,
+        veto_model_state: dict[str, Any] | None = None,
+        hyperparams: dict[str, Any] | None = None,
+        to_veto: bool = True,
+        label_path: str | Path | None = None,
+        areas: Sequence[dict[str, Any]] | None = None) -> None:
+        """Configure one or more inference areas for threshold tuning.
+
+        Args:
+            model: Optional detector checkpoint for single-area tuning.
+            dem_path: Optional DEM path for single-area tuning.
+            device: Inference device.
+            resolutions: Search resolutions in metres.
+            out_path: Directory for trial outputs.
+            run_name: Name used for the inference run.
+            veto_model_state: Optional veto checkpoint.
+            hyperparams: Deployment settings held fixed during tuning.
+            to_veto: Whether to apply the veto classifier.
+            label_path: Label file for single-area evaluation.
+            areas: Optional list of per-area model and label settings.
+        """
 
         if areas is None:
             if label_path is None or dem_path is None or model is None:
@@ -81,7 +108,8 @@ class Tuner():
                 "labels": labels,
             })
 
-    def _run_area(self, area, params):
+    def _run_area(
+        self, area: dict[str, Any], params: Mapping[str, Any]) -> gpd.GeoDataFrame:
         """Run inference on one test area with the given DeployConfig overrides. Returns a GeoDataFrame."""
         with self._config_lock:
             area["model"].set_params(**params)
@@ -96,11 +124,21 @@ class Tuner():
                 deployer.cleanup()
         return gdf
 
-    def run(self, params):
+    def run(
+        self, params: Mapping[str, Any]) -> gpd.GeoDataFrame | list[gpd.GeoDataFrame]:
+        """Run inference for every configured area.
+
+        Args:
+            params: Deployment configuration overrides for this run.
+
+        Returns:
+            One prediction GeoDataFrame, or one for each configured area.
+        """
         predictions = [self._run_area(a, params) for a in self.area_models]
         return predictions[0] if len(predictions) == 1 else predictions
 
-    def _evaluate_area(self, preds, area):
+    def _evaluate_area(
+        self, preds: gpd.GeoDataFrame, area: dict[str, Any]) -> dict[str, float]:
         """Return object precision, recall and F1, plus pixel IoU, precision, recall, F1 and accuracy.
 
         Objects match when their bounding boxes have IoU > 0.5. Pixel metrics use valid DEM pixels only.
@@ -146,7 +184,8 @@ class Tuner():
             raster_shape = (dem.height, dem.width)
             transform = dem.transform
 
-        def scene_mask(gdf):
+        def scene_mask(gdf: gpd.GeoDataFrame) -> np.ndarray:
+            """Rasterize geometries onto the DEM's validity grid."""
             if gdf.empty:
                 return np.zeros(raster_shape, dtype=bool)
 
@@ -227,7 +266,16 @@ class Tuner():
 
         return out
 
-    def evaluate_results(self, preds):
+    def evaluate_results(
+        self, preds: gpd.GeoDataFrame | list[gpd.GeoDataFrame]) -> dict[str, Any]:
+        """Calculate metrics for one or more prediction areas.
+
+        Args:
+            preds: Prediction GeoDataFrame or list of per-area predictions.
+
+        Returns:
+            Object and pixel metrics, aggregated across areas when applicable.
+        """
         if not isinstance(preds, list):
             return self._evaluate_area(preds, self.area_models[0])
 
@@ -247,7 +295,16 @@ class Tuner():
             },
         }
 
-    def tune(self, param_grid):
+    def tune(
+        self, param_grid: Mapping[str, Sequence[Any]]) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        """Evaluate every parameter combination in a discrete grid.
+
+        Args:
+            param_grid: Candidate values keyed by deployment setting.
+
+        Returns:
+            Best parameter combination and its evaluation metrics.
+        """
         best_pixel_iou = -1
         best_params = None
         best_results = None
@@ -276,16 +333,26 @@ class Tuner():
 
     def tune_bayes(
         self,
-        param_space,
-        n_trials=50,
-        seed=42,
-        study_name=None,
-        storage=None):
+        param_space: Mapping[str, Any],
+        n_trials: int = 50,
+        seed: int = 42,
+        study_name: str | None = None,
+        storage: str | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
 
         """Maximise mean pixel IoU with Optuna's TPE sampler.
 
-        Each param_space value is a list of candidates or a range such as {'type': 'float', 'low': 0.2, 'high': 0.8}.
-        Ranges can also set 'step' or 'log', but not both. Returns (best params, metrics).
+        Each space is a candidate list or a range with ``type``, ``low``, and
+        ``high``; ranges may also set ``step`` or ``log``.
+
+        Args:
+            param_space: Candidate values or numeric ranges by parameter name.
+            n_trials: Number of Optuna trials to run.
+            seed: Seed for the TPE sampler.
+            study_name: Optional persistent study name.
+            storage: Optional Optuna storage URL.
+
+        Returns:
+            Best parameter values and their evaluation metrics.
         """
         if n_trials < 1:
             raise ValueError("n_trials must be at least 1.")
@@ -315,7 +382,8 @@ class Tuner():
             load_if_exists=storage is not None and study_name is not None,
         )
 
-        def objective(trial):
+        def objective(trial: optuna.Trial) -> float:
+            """Evaluate one Optuna parameter trial."""
             params = {}
             for name, space in param_space.items():
                 if not isinstance(space, Mapping):

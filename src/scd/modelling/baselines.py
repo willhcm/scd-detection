@@ -1,4 +1,6 @@
 import math
+from pathlib import Path
+from typing import Any
 
 import torch
 import torch.nn as nn
@@ -87,7 +89,13 @@ class MaskRCNNBaseline(nn.Module):
     set_training_stage = MaskRCNN.set_training_stage
     
 
-    def __init__(self, num_classes=2, staged=True, in_channels=4, image_size=800):
+    def __init__(
+        self,
+        num_classes: int = 2,
+        staged: bool = True,
+        in_channels: int = 4,
+        image_size: int = 800) -> None:
+        """Create a Mask R-CNN baseline with the requested input channels."""
         super().__init__()
         self.in_channels = in_channels
         self.staged = staged
@@ -108,11 +116,16 @@ class MaskRCNNBaseline(nn.Module):
 
         print(f'Initialised with weights {"from ImageNet" if staged else "randomly"} and {in_channels} input channels.')
 
-    def backbone_stage_modules(self):
+    def backbone_stage_modules(self) -> dict[str, tuple[nn.Module, ...]]:
+        """Return backbone modules grouped by staged-training name.
+
+        Returns:
+            Backbone modules keyed by training stage name.
+        """
         body = self.model.backbone.body
         return {"conv1": (body.conv1,), "layer1": (body.layer1,), "layer2": (body.layer2,), "layer3": (body.layer3,), "layer4": (body.layer4,)}
 
-    def _replace_heads(self, num_classes):
+    def _replace_heads(self, num_classes: int) -> None:
         """Replace the box and mask heads to predict num_classes."""
         box_in_features = self.model.roi_heads.box_predictor.cls_score.in_features
         self.model.roi_heads.box_predictor = FastRCNNPredictor(box_in_features, num_classes)
@@ -122,7 +135,7 @@ class MaskRCNNBaseline(nn.Module):
         self.model.roi_heads.mask_predictor = MaskRCNNPredictor(
             mask_in_features, mask_hidden_layers, num_classes)
 
-    def _replace_input_conv(self, in_channels):
+    def _replace_input_conv(self, in_channels: int) -> None:
         """Replace the first conv to accept in_channels, using the mean of the RGB filters."""
         old_conv = self.model.backbone.body.conv1
 
@@ -144,13 +157,28 @@ class MaskRCNNBaseline(nn.Module):
 
         self.model.backbone.body.conv1 = new_conv
         
-    def forward(self, images, resolutions=None, targets=None):
+    def forward(
+        self,
+        images: list[torch.Tensor],
+        resolutions: torch.Tensor | None = None,
+        targets: list[dict[str, torch.Tensor]] | None = None) -> dict[str, torch.Tensor] | list[dict[str, torch.Tensor]]:
+        """Run detector inference or compute its training losses.
+
+        Args:
+            images: Input image tensors.
+            resolutions: Optional resolution features.
+            targets: Optional detection targets for training.
+
+        Returns:
+            Per-image detections or named training losses.
+        """
         return self.model(images, targets)
 
 # accepts instances and converts to semantic masks for prediction, then 
 # converts to instances after prediction to use same dataloader and evaluation logic as the Mask R-CNN to ensure fair comparison.
 class UNetBaseline(nn.Module):
-    def __init__(self, num_classes=2, in_channels=4):
+    def __init__(self, num_classes: int = 2, in_channels: int = 4) -> None:
+        """Initialize a semantic-segmentation baseline."""
         super().__init__()
         self.in_channels = in_channels
         self.staged = False
@@ -158,7 +186,21 @@ class UNetBaseline(nn.Module):
                               in_channels=in_channels, classes=num_classes)
         self.dice = smp.losses.DiceLoss(mode="multiclass")
 
-    def forward(self, images, resolutions=None, targets=None):
+    def forward(
+        self,
+        images: list[torch.Tensor],
+        resolutions: torch.Tensor | None = None,
+        targets: list[dict[str, torch.Tensor]] | None = None) -> dict[str, torch.Tensor] | list[dict[str, torch.Tensor]]:
+        """Run semantic segmentation or compute its training losses.
+
+        Args:
+            images: Input image tensors.
+            resolutions: Optional resolution features.
+            targets: Optional instance targets used to form semantic masks.
+
+        Returns:
+            Per-image detections or named training losses.
+        """
         x = torch.stack(list(images))
         h, w = x.shape[-2:]
         x = F.pad(x, (0, -w % 32, 0, -h % 32))
@@ -171,13 +213,16 @@ class UNetBaseline(nn.Module):
         return {"loss_ce": F.cross_entropy(logits, y),
                 "loss_dice": self.dice(logits, y)}
 
-    def _semantic_mask(self, target, size):
+    def _semantic_mask(
+        self, target: dict[str, torch.Tensor], size: tuple[int, int]) -> torch.Tensor:
+        """Convert instance labels and masks into one semantic raster."""
         out = target["labels"].new_zeros(size)
         for mask, label in zip(target["masks"], target["labels"]):
             out[mask.bool()] = label
         return out
 
-    def _to_instances(self, probs):
+    def _to_instances(self, probs: torch.Tensor) -> dict[str, torch.Tensor]:
+        """Convert class probabilities into detector-style instances."""
         pred = probs.argmax(0).cpu().numpy()
         boxes, labels, scores, masks = [], [], [], []
 
@@ -198,7 +243,9 @@ class UNetBaseline(nn.Module):
 
 
 class BaselineTrainer:
-    def __init__(self, root, device, model_type, image_size=800):
+    def __init__(
+        self, root: str | Path, device: str, model_type: str, image_size: int = 800) -> None:
+        """Initialize the baseline trainer and dataset wrapper."""
         if model_type not in ("maskrcnn", "unet"):
             raise ValueError(f"Unknown model type: {model_type}")
         self.dset = DatasetWrapper(root, seed=42)
@@ -208,7 +255,7 @@ class BaselineTrainer:
         torch.manual_seed(42)
         np.random.seed(42)
 
-    def _set_stage(self, optimizer, t, epochs):
+    def _set_stage(self, optimizer: torch.optim.Optimizer, t: float, epochs: int) -> None:
         """Set learning rates and frozen layers. t is the fractional epoch."""
         stage = max(s for s, start in STAGE_STARTS.items() if t >= start)
         start, end = STAGE_STARTS[stage], STAGE_STARTS.get(stage + 1, epochs)
@@ -221,11 +268,40 @@ class BaselineTrainer:
             for p in group["params"]:
                 p.requires_grad_(lr > 0)
 
-    def report_lrs(self, optimizer):
+    def report_lrs(self, optimizer: torch.optim.Optimizer) -> dict[str, float]:
+        """Return the current learning rate for each named parameter group.
+
+        Args:
+            optimizer: Optimizer containing the named parameter groups.
+
+        Returns:
+            Learning rates keyed by group name.
+        """
         return {group["name"]: group["lr"] for group in optimizer.param_groups}
 
-    def train_fold(self, folded_out_region, out_path, epochs=120, batch_size=8,
-                   random_train=True, test_size=0.2, num_workers=4):
+    def train_fold(
+        self,
+        folded_out_region: str | None,
+        out_path: str | Path,
+        epochs: int = 120,
+        batch_size: int = 8,
+        random_train: bool = True,
+        test_size: float = 0.2,
+        num_workers: int = 4) -> tuple[dict[str, Any], dict[str, torch.Tensor] | None]:
+        """Train a baseline on one configured data split.
+
+        Args:
+            folded_out_region: Region used for validation or excluded randomly.
+            out_path: Directory for metrics and the model checkpoint.
+            epochs: Maximum number of training epochs.
+            batch_size: Number of tiles per batch.
+            random_train: Whether to use a random train/validation split.
+            test_size: Validation fraction for a random split.
+            num_workers: Number of data-loader worker processes.
+
+        Returns:
+            Training metrics and the best model state dictionary, if produced.
+        """
         train_loader, val_loader = self.dset.get_loaders(
             folded_out_region, batch_size, random_train=random_train, test_size=test_size,
             num_workers=num_workers, pin_memory=self.device.type == "cuda")
@@ -303,7 +379,17 @@ class BaselineTrainer:
 
         return results, best_state
 
-def load_baseline(model_type, staged=True):
+def load_baseline(
+    model_type: str, staged: bool = True) -> MaskRCNNBaseline | UNetBaseline:
+    """Construct the selected baseline architecture.
+
+    Args:
+        model_type: Baseline name, either ``"maskrcnn"`` or ``"unet"``.
+        staged: Whether the Mask R-CNN backbone uses staged initialization.
+
+    Returns:
+        The requested baseline model.
+    """
     if model_type == "unet":
         return UNetBaseline()
     return MaskRCNNBaseline(staged=staged)

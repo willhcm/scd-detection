@@ -5,6 +5,7 @@ import cProfile
 import pstats
 from dataclasses import asdict, fields
 from pathlib import Path
+from typing import Any
 import sys
 
 import torch
@@ -20,28 +21,16 @@ RESULTS_DIR = REPO_ROOT / "results"
 
 
 def main(
-    dem_path=REPO_ROOT / "tiles",
-    model_state_path=REPO_ROOT / "models" / "maskrcnn.pt",
-    run_name=None,
-    veto_model_state_path=None,
-    device="cuda",
-    resolutions=None,
-    no_veto=False,
-    return_unvetoed=False,
-    **config_overrides):
+    dem_path: str | Path = REPO_ROOT / "tiles",
+    model_state_path: str | Path = REPO_ROOT / "models" / "maskrcnn.pt",
+    run_name: str | None = None,
+    veto_model_state_path: str | Path | None = None,
+    device: str = "cuda",
+    resolutions: list[float] | None = None,
+    no_veto: bool = False,
+    return_unvetoed: bool = False,
+    **config_overrides: Any) -> dict[str, Any]:
 
-    """Run SCD inference and save the outputs to results/<run_name>.
-
-    dem_path: DEM raster or directory of .tif tiles.
-    model_state_path: detector checkpoint. Relative paths are resolved from the repository root.
-    run_name: output directory name. Must not already exist.
-    veto_model_state_path: veto checkpoint, required unless no_veto is True.
-    resolutions: resolutions in metres. Defaults to [1.0].
-    return_unvetoed: also save the merged map from before the veto.
-    config_overrides: overrides for DeployConfig fields. Unknown names are ignored.
-
-    Returns the results dict from SCDModel.predict.
-    """
     if run_name is None:
         raise ValueError("run_name is required.")
 

@@ -1,6 +1,8 @@
 import math
 import os
 from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Iterable
+from pathlib import Path
 
 import boto3
 from botocore import UNSIGNED
@@ -14,14 +16,29 @@ BUCKET = "copernicus-dem-30m"
 NODATA = -9999
 
 
-def tile_name(lat, lon):
+def tile_name(lat: float, lon: float) -> str:
+    """Build the Copernicus DEM tile name for a latitude and longitude.
+
+    Args:
+        lat: Integer-degree latitude.
+        lon: Integer-degree longitude.
+
+    Returns:
+        Copernicus tile identifier.
+    """
     ns = "N" if lat >= 0 else "S"
     ew = "E" if lon >= 0 else "W"
     return f"Copernicus_DSM_COG_10_{ns}{abs(lat):02d}_00_{ew}{abs(lon):03d}_00_DEM"
 
 class Cop30Loader:
     """Downloads Copernicus 30 m DEM tiles from AWS S3 and warps them to UTM."""
-    def __init__(self, tile_dir, workers=8):
+    def __init__(self, tile_dir: str | Path, workers: int = 8) -> None:
+        """Initialize the S3 loader and create its local tile directory.
+
+        Args:
+            tile_dir: Directory used to cache downloaded tiles.
+            workers: Maximum number of concurrent download workers.
+        """
         self.tile_dir = tile_dir
         self.workers = workers
         self.s3 = boto3.client(
@@ -30,13 +47,24 @@ class Cop30Loader:
         self._have = None
         os.makedirs(tile_dir, exist_ok=True)
 
-    def _listing(self):
+    def _listing(self) -> set[str]:
+        """Return the set of tile names available in the public bucket."""
         if self._have is None:
             body = self.s3.get_object(Bucket=BUCKET, Key="tileList.txt")["Body"]
             self._have = set(body.read().decode().split())
         return self._have
 
-    def wanted(self, epsg, lat_range=None):
+    def wanted(
+        self, epsg: str | int, lat_range: tuple[float, float] | None = None) -> tuple[list[str], tuple[float, float, float, float]]:
+        """Find available tiles intersecting an EPSG area's bounds.
+
+        Args:
+            epsg: Coordinate reference system used to select the zone.
+            lat_range: Optional minimum and maximum latitude.
+
+        Returns:
+            Available tile names and the CRS area's longitude/latitude bounds.
+        """
         west, south, east, north = CRS.from_user_input(epsg).area_of_use.bounds
         if lat_range:
             south, north = max(south, lat_range[0]), min(north, lat_range[1])
@@ -46,7 +74,8 @@ class Cop30Loader:
         names = [tile_name(la, (lo + 180) % 360 - 180) for la in lats for lo in lons]
         return [n for n in names if n in have], (west, south, east, north)
 
-    def _fetch(self, name):
+    def _fetch(self, name: str) -> str:
+        """Download a tile unless it is already cached, then return its path."""
         target = os.path.join(self.tile_dir, name + ".tif")
         if os.path.exists(target):
             return target
@@ -60,11 +89,37 @@ class Cop30Loader:
                 if attempt == 2:
                     raise
 
-    def download(self, names):
+    def download(self, names: Iterable[str]) -> list[str]:
+        """Download each requested tile concurrently.
+
+        Args:
+            names: Tile names to retrieve.
+
+        Returns:
+            Local paths to the downloaded or cached tiles.
+        """
         with ThreadPoolExecutor(self.workers) as pool:
             return list(pool.map(self._fetch, names))
 
-    def warp_zone(self, epsg, out_path, res=30, buffer_deg=0.25, lat_range=None):
+    def warp_zone(
+        self,
+        epsg: str | int,
+        out_path: str | Path,
+        res: float = 30,
+        buffer_deg: float = 0.25,
+        lat_range: tuple[float, float] | None = None) -> str | Path:
+        """Download and mosaic DEM tiles into a buffered projected raster.
+
+        Args:
+            epsg: Destination coordinate reference system.
+            out_path: Output raster path.
+            res: Output pixel size in projected units.
+            buffer_deg: Geographic buffer added around the CRS area.
+            lat_range: Optional latitude limits for tile selection.
+
+        Returns:
+            The output raster path.
+        """
         names, (west, south, east, north) = self.wanted(epsg, lat_range)
         if not names:
             raise ValueError(f"no tiles for {epsg}")

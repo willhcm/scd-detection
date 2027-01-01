@@ -2,7 +2,16 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-def create_convnextv2_encoder(in_channels=4, size='tiny'):
+def create_convnextv2_encoder(in_channels: int = 4, size: str = 'tiny') -> nn.Module:
+    """Create a ConvNeXt V2 feature encoder.
+
+    Args:
+        in_channels: Number of input image bands.
+        size: ConvNeXt V2 model variant.
+
+    Returns:
+        Feature-extracting ConvNeXt V2 model.
+    """
     import timm
 
     return timm.create_model(
@@ -15,7 +24,8 @@ def create_convnextv2_encoder(in_channels=4, size='tiny'):
 
 
 class ConvNeXtV2DecoderBlock(nn.Module):
-    def __init__(self, channels):
+    def __init__(self, channels: int) -> None:
+        """Build a ConvNeXt V2 decoder block."""
         super().__init__()
         self.dwconv = nn.Conv2d(
             channels,
@@ -31,7 +41,15 @@ class ConvNeXtV2DecoderBlock(nn.Module):
         self.grn_beta = nn.Parameter(torch.zeros(1, 1, 1, channels * 4))
         self.pwconv2 = nn.Linear(channels * 4, channels)
 
-    def forward(self, x):
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """Apply the decoder block to a feature map.
+
+        Args:
+            x: Input feature map.
+
+        Returns:
+            Residual feature map after decoder processing.
+        """
         residual = x
         x = self.dwconv(x).permute(0, 2, 3, 1)
         x = self.norm(x)
@@ -48,13 +66,24 @@ class ConvNeXtV2FCMAE(nn.Module):
 
     def __init__(
         self,
-        in_channels=4,
-        patch_size=32,
-        mask_ratio=0.6,
-        decoder_embed_dim=512,
-        decoder_depth=1,
-        norm_pix_loss=True,
-        size='tiny'):
+        in_channels: int = 4,
+        patch_size: int = 32,
+        mask_ratio: float = 0.6,
+        decoder_embed_dim: int = 512,
+        decoder_depth: int = 1,
+        norm_pix_loss: bool = True,
+        size: str = 'tiny') -> None:
+        """Initialize the masked-reconstruction model.
+
+        Args:
+            in_channels: Number of input image bands.
+            patch_size: Side length of each masked patch.
+            mask_ratio: Fraction of patches masked during training.
+            decoder_embed_dim: Decoder feature width.
+            decoder_depth: Number of decoder blocks.
+            norm_pix_loss: Whether to normalize target patches.
+            size: ConvNeXt V2 encoder variant.
+        """
         
         super().__init__()
         if patch_size != 32:
@@ -87,7 +116,8 @@ class ConvNeXtV2FCMAE(nn.Module):
             kernel_size=1,
         )
 
-    def _patch_mask(self, images):
+    def _patch_mask(self, images: torch.Tensor) -> torch.Tensor:
+        """Sample a spatial mask for input image patches."""
         batch, _, height, width = images.shape
         if height % self.patch_size or width % self.patch_size:
             raise ValueError(
@@ -113,7 +143,9 @@ class ConvNeXtV2FCMAE(nn.Module):
         mask.scatter_(1, shuffled_indices[:, :num_visible], False)
         return mask.reshape(batch, 1, grid_height, grid_width)
 
-    def _predict_patches(self, features, mask):
+    def _predict_patches(
+        self, features: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+        """Decode feature maps into flattened patch predictions."""
         batch, _, grid_height, grid_width = features.shape
         mask = mask.to(dtype=features.dtype)
         x = self.decoder_proj(features)
@@ -134,7 +166,17 @@ class ConvNeXtV2FCMAE(nn.Module):
             self.in_channels * self.patch_size * self.patch_size,
         )
 
-    def forward(self, images, return_details=False):
+    def forward(
+        self, images: torch.Tensor, return_details: bool = False) -> torch.Tensor | dict[str, torch.Tensor]:
+        """Compute masked-patch reconstruction loss.
+
+        Args:
+            images: Batch of input images.
+            return_details: Whether to return intermediate tensors with the loss.
+
+        Returns:
+            The scalar loss, or a dictionary containing the loss and patch details.
+        """
         mask = self._patch_mask(images)
         pixel_mask = mask.repeat_interleave(
             self.patch_size,

@@ -11,7 +11,16 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 INDEX_PATH = REPO_ROOT / "datastore" / "index.gpkg" # tile footprints, with a TILE_NAME column
 ROOT = 'https://environment.data.gov.uk/tiles/collections/survey/lidar_composite_dtm/2022/1/'
 
-def get_urls_from_list(request, request_name):
+def get_urls_from_list(request: str | Path, request_name: str) -> None:
+    """Write tile URLs for tile names in a text or CSV file.
+
+    Args:
+        request: Path to the file containing tile names.
+        request_name: Name used for the generated URL list.
+
+    Returns:
+        None.
+    """
 
     out_dir = Path.cwd() / "urls"
     out_dir.mkdir(exist_ok=True)
@@ -30,7 +39,8 @@ def get_urls_from_list(request, request_name):
 
     print(f'list of urls saved to {out_path}')
 
-def _get_tile_url(tile):
+def _get_tile_url(tile: str) -> str:
+    """Convert a tile name to its public download URL."""
     match = re.search(PATTERN, tile)
 
     if not match:
@@ -48,7 +58,16 @@ def _get_tile_url(tile):
 
     return URL
 
-def get_urls_from_bounds(bounds, request_name):
+def get_urls_from_bounds(bounds: str | Path, request_name: str) -> None:
+    """Write URLs for tiles intersecting the requested geographic bounds.
+
+    Args:
+        bounds: Path to a GeoJSON or GeoPackage area of interest.
+        request_name: Name used for the generated URL list.
+
+    Returns:
+        None.
+    """
 
     out_dir = Path.cwd() / "urls"
     out_dir.mkdir(exist_ok=True)
@@ -68,7 +87,7 @@ def get_urls_from_bounds(bounds, request_name):
 
     print(f'list of urls saved to {out_path}')
 
-def main(request, request_name):
+def main(request: str | Path, request_name: str):
     if Path(request).suffix in ['.txt', '.csv']:
         get_urls_from_list(request, request_name)
     elif Path(request).suffix in ['.geojson', '.gpkg']:

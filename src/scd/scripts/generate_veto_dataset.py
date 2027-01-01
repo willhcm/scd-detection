@@ -11,7 +11,12 @@ REGION_MAP = {
     "MOORA": "WA_Australia",
     'LAKE_EYRE': "NSW_Australia",}
 
-def parse():
+def parse() -> argparse.Namespace:
+    """Parse command-line options for candidate dataset generation.
+
+    Returns:
+        Parsed command-line arguments.
+    """
     parser = argparse.ArgumentParser(
         description="Generate veto training candidates from DEMs and retain/reject shapefiles."
     )
@@ -21,7 +26,16 @@ def parse():
 
     return parser.parse_args()
 
-def validate_args(args):
+def validate_args(
+    args: argparse.Namespace) -> tuple[Path, Path, list[str] | None]:
+    """Validate input directories and resolve the selected regions.
+
+    Args:
+        args: Parsed command-line arguments.
+
+    Returns:
+        Root directory, output directory, and selected region names.
+    """
     root = Path(args.root)
     output = Path(args.output)
     regions = args.regions

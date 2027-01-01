@@ -6,6 +6,7 @@ Both save normalisation stats in the checkpoint, because inference must normalis
 from pathlib import Path
 import copy
 import math
+from typing import Any
 
 from sklearn.metrics import average_precision_score
 from torchinfo import summary
@@ -28,19 +29,22 @@ class Trainer():
 
     def __init__(
         self,
-        root,
-        device,
-        pretrained_encoder=None,
-        staged=False,
-        image_size=800,
-        seed=42):
+        root: str | Path,
+        device: str,
+        pretrained_encoder: str | Path | None = None,
+        staged: bool = False,
+        image_size: int = 800,
+        seed: int = 42) -> None:
 
-        """root: directory of .npz training tiles.
-        device: training device, as a string.
-        pretrained_encoder: optional ConvNeXt V2 encoder state dict.
-        staged: unfreeze the backbone in stages instead of training end to end.
-        image_size: detector input size in pixels.
-        seed: seed for the split, PyTorch and NumPy.
+        """Initialize the detector trainer.
+
+        Args:
+            root: Directory containing training tile archives.
+            device: Training device.
+            pretrained_encoder: Optional ConvNeXt V2 encoder checkpoint.
+            staged: Whether to unfreeze the backbone in stages.
+            image_size: Detector input size in pixels.
+            seed: Seed for dataset splitting and random number generators.
         """
 
         self.root = root
@@ -52,19 +56,43 @@ class Trainer():
         self.set_seed(seed)
 
     @staticmethod
-    def set_seed(seed):
-        """Seed PyTorch, CUDA and NumPy."""
+    def set_seed(seed: int) -> None:
+        """Seed PyTorch, CUDA, and NumPy random generators.
+
+        Args:
+            seed: Seed value for each random generator.
+
+        Returns:
+            None.
+        """
         torch.manual_seed(seed)
         np.random.seed(seed)
         if torch.cuda.is_available():
             torch.cuda.manual_seed_all(seed)
 
-    def build_model(self):
+    def build_model(self) -> MaskRCNN:
+        """Construct the configured Mask R-CNN model.
+
+        Returns:
+            Initialized detector.
+        """
         return MaskRCNN(
             staged=self.staged,
             image_size=self.image_size)
 
-    def build_optimizer(self, model, epochs, backbone_lr, head_lr):
+    def build_optimizer(
+        self, model: MaskRCNN, epochs: int, backbone_lr: float, head_lr: float) -> tuple[torch.optim.Optimizer, Any | None]:
+        """Build the optimizer and scheduler for the selected training mode.
+
+        Args:
+            model: Detector whose parameters are optimized.
+            epochs: Total number of training epochs.
+            backbone_lr: Base learning rate for backbone parameters.
+            head_lr: Base learning rate for detector heads.
+
+        Returns:
+            Optimizer and optional learning-rate scheduler.
+        """
         if model.staged:
             optimizer = build_staged_optimizer(model, weight_decay=1e-4)
             apply_training_stage(model, optimizer, 1)
@@ -80,11 +108,26 @@ class Trainer():
         scheduler = torch.optim.lr_scheduler.SequentialLR(optimizer, [warmup, cosine], milestones=[warm])
         return optimizer, scheduler
 
-    def report_lrs(self, optimizer):
-        """Return the learning rate of each parameter group."""
+    def report_lrs(self, optimizer: torch.optim.Optimizer) -> dict[str, float]:
+        """Return the learning rate of each parameter group.
+
+        Args:
+            optimizer: Optimizer containing the parameter groups.
+
+        Returns:
+            Learning rates keyed by group index.
+        """
         return {f"group_{i}": param_group["lr"] for i, param_group in enumerate(optimizer.param_groups)}
 
-    def populate_model(self, model):
+    def populate_model(self, model: MaskRCNN) -> MaskRCNN:
+        """Load pretrained encoder weights into the model backbone.
+
+        Args:
+            model: Detector whose backbone receives the checkpoint.
+
+        Returns:
+            The model with encoder weights loaded.
+        """
         encoder_path = Path(self.pretrained_encoder)
 
         if not encoder_path.is_file():
@@ -98,8 +141,21 @@ class Trainer():
         print(f"Loaded pretrained backbone from {encoder_path}")
         return model
 
-    def summarise(self, model, train_loader, val_loader):
-        """Print the dataset sizes and a model summary."""
+    def summarise(
+        self,
+        model: MaskRCNN,
+        train_loader: torch.utils.data.DataLoader,
+        val_loader: torch.utils.data.DataLoader) -> None:
+        """Print the dataset sizes and a model summary.
+
+        Args:
+            model: Detector to summarize.
+            train_loader: Training data loader.
+            val_loader: Validation data loader.
+
+        Returns:
+            None.
+        """
 
         print(f"Training on {len(train_loader.dataset)} samples, validating on {len(val_loader.dataset)} samples.")
         print(f"Training device: {self.device}; batches per epoch: {len(train_loader)}.", flush=True)
@@ -121,26 +177,31 @@ class Trainer():
 
     def train_fold(
         self,
-        folded_out_region,
-        epochs=120,
-        batch_size=16,
-        out_path=None,
-        random_train=False,
-        test_size=0.2,
-        num_workers=12,
-        backbone_lr=1e-4,
-        head_lr=1e-3):
+        folded_out_region: str | None,
+        epochs: int = 120,
+        batch_size: int = 16,
+        out_path: str | Path | None = None,
+        random_train: bool = False,
+        test_size: float = 0.2,
+        num_workers: int = 12,
+        backbone_lr: float = 1e-4,
+        head_lr: float = 1e-3) -> tuple[dict[str, Any], dict[str, torch.Tensor] | None]:
 
         """Train and validate one split, saving metrics and the checkpoint with the best mask AP50.
 
-        folded_out_region: region held out for validation. With random_train, it is excluded entirely instead.
-        epochs: maximum epochs. Unstaged training stops after 50 epochs without improvement.
-        out_path: output directory.
-        random_train: use a random split instead of a region holdout.
-        test_size: validation fraction for a random split.
-        backbone_lr, head_lr: base learning rates for unstaged training. Backbone rates decay towards the stem.
+        Args:
+            folded_out_region: Region held out or excluded from the split.
+            epochs: Maximum epochs; unstaged training stops after 50 stale epochs.
+            batch_size: Number of tiles per batch.
+            out_path: Output directory for metrics and checkpoints.
+            random_train: Whether to use a random split.
+            test_size: Validation fraction used by a random split.
+            num_workers: Number of data-loader worker processes.
+            backbone_lr: Base learning rate for the unstaged backbone.
+            head_lr: Base learning rate for the unstaged model head.
 
-        Returns (metrics, best state dict).
+        Returns:
+            Training metrics and the best model state dictionary, if available.
         """
         train_loader, val_loader = self.dset.get_loaders(
             folded_out_region,
@@ -383,10 +444,26 @@ class Trainer():
 
         return results, best_state 
 
-    def LORO_CV(self, regions, out_path, epochs=120, batch_size=8, num_workers=12):
+    def LORO_CV(
+        self,
+        regions: list[str],
+        out_path: str | Path,
+        epochs: int = 120,
+        batch_size: int = 8,
+        num_workers: int = 12) -> None:
         """Leave-one-region-out: run train_fold once per region.
 
         Each fold is saved to out_path/fold_<region>, with all results in LORO_CV_results.npz.
+
+        Args:
+            regions: Region names to hold out one at a time.
+            out_path: Root directory for fold outputs.
+            epochs: Maximum training epochs per fold.
+            batch_size: Number of tiles per batch.
+            num_workers: Number of data-loader worker processes.
+
+        Returns:
+            None.
         """
         results = {}
         for region in regions: # where region is the region being folded out.
@@ -405,14 +482,26 @@ class Trainer():
 
     def random_split(
         self,
-        out_path,
-        epochs=120,
-        batch_size=8,
-        exclude_region=None,
-        test_size=0.2,
-        num_workers=12):
+        out_path: str | Path,
+        epochs: int = 120,
+        batch_size: int = 8,
+        exclude_region: str | None = None,
+        test_size: float = 0.2,
+        num_workers: int = 12) -> None:
 
-        """Train on one random split, saving to out_path/random_split. exclude_region is left out of both sets."""
+        """Train on one random split, saving to ``out_path/random_split``.
+
+        Args:
+            out_path: Root directory for split outputs.
+            epochs: Maximum training epochs.
+            batch_size: Number of tiles per batch.
+            exclude_region: Optional region excluded from both sets.
+            test_size: Validation fraction.
+            num_workers: Number of data-loader worker processes.
+
+        Returns:
+            None.
+        """
         fold_out_path = out_path / "random_split"
         fold_out_path.mkdir(parents=True, exist_ok=True)
 
@@ -425,12 +514,23 @@ class Trainer():
             test_size=test_size,
             num_workers=num_workers)
 
-        np.savez_compressed(fold_out_path / "random_split_results.npz", **results)
-
         self.save_model(state, fold_out_path, exclude_region)
 
-    def save_model(self, state, out_path, folded_out_region):
-        """Save detector weights, normalisation stats and split paths to MaskRCNN.pt."""
+    def save_model(
+        self,
+        state: dict[str, torch.Tensor] | None,
+        out_path: str | Path,
+        folded_out_region: str | None) -> None:
+        """Save detector weights, normalization statistics, and split paths.
+
+        Args:
+            state: Best detector state dictionary.
+            out_path: Directory for the checkpoint.
+            folded_out_region: Held-out region, if any.
+
+        Returns:
+            None.
+        """
         out = {'model_state_dict': state, 
                'norm_stats': self.dset.normalization_stats,
                'train_paths': [str(p) for p in self.dset.train_paths],
@@ -442,9 +542,13 @@ class Trainer():
 class VetoTrainer():
     """Trains the veto classifier that filters detector candidates."""
 
-    def __init__(self, root, device, encoder):
-        """root: directory of candidate .npz files.
-        encoder: path to a pretrained ViT encoder state dict.
+    def __init__(self, root: str | Path, device: str, encoder: str | Path) -> None:
+        """Initialize the veto trainer.
+
+        Args:
+            root: Directory containing candidate archives.
+            device: Training device.
+            encoder: Pretrained ViT encoder checkpoint path.
         """
 
         self.root = root
@@ -454,21 +558,42 @@ class VetoTrainer():
         self.set_seed(42)
 
     @staticmethod
-    def set_seed(seed):
-        """Seed PyTorch, CUDA and NumPy."""
+    def set_seed(seed: int) -> None:
+        """Seed PyTorch, CUDA, and NumPy random generators.
+
+        Args:
+            seed: Seed value for each random generator.
+
+        Returns:
+            None.
+        """
         torch.manual_seed(seed)
         np.random.seed(seed)
         if torch.cuda.is_available():
             torch.cuda.manual_seed_all(seed)
 
-    def train(self, folded_out_region, epochs, batch_size, out_path, veto_threshold=0.5, resume=None, num_workers=12):
+    def train(
+        self,
+        folded_out_region: str | None,
+        epochs: int,
+        batch_size: int,
+        out_path: str | Path,
+        veto_threshold: float = 0.5,
+        resume: str | Path | None = None,
+        num_workers: int = 12) -> dict[str, Any]:
         """Train the veto classifier and save the model with the best average precision.
 
-        folded_out_region: region held out for validation, or None for a random 80/20 split.
-        veto_threshold: only used for the reported accuracy, precision, recall and F1.
-        resume: Vetoer_checkpoint.pt to continue from, starting at the epoch after it was saved. epochs is the total, not the number to add.
+        Args:
+            folded_out_region: Region held out, or ``None`` for a random split.
+            epochs: Total number of epochs to train.
+            batch_size: Number of candidates per batch.
+            out_path: Directory for checkpoints and metrics.
+            veto_threshold: Threshold used for reported classification metrics.
+            resume: Optional checkpoint path to resume from.
+            num_workers: Number of data-loader worker processes.
 
-        Returns per-epoch metrics.
+        Returns:
+            Per-epoch training and validation metrics.
         """
 
         random_train = folded_out_region is None
@@ -619,8 +744,21 @@ class VetoTrainer():
         np.savez_compressed(out_path / f"veto_training_metrics_fold_{folded_out_region}.npz", **results)
         return results
 
-    def save_model(self, state, out_path, folded_out_region):
-        """Save veto weights and normalisation stats to Vetoer.pt."""
+    def save_model(
+        self,
+        state: dict[str, torch.Tensor] | None,
+        out_path: str | Path,
+        folded_out_region: str | None) -> None:
+        """Save veto weights and normalization statistics.
+
+        Args:
+            state: Best veto model state dictionary.
+            out_path: Directory for the checkpoint.
+            folded_out_region: Held-out region, if any.
+
+        Returns:
+            None.
+        """
         print('saving model...')
         norm_stats = self.dset.normalization_stats
         out = {'state': state,
@@ -633,8 +771,27 @@ class VetoTrainer():
 
         return
 
-    def save_checkpoint(self, state, out_path, opt_state, sched_state, folded_out_region, best_ap):
-        """Save veto weights, normalisation stats, optimiser and scheduler to Vetoer_checkpoint.pt."""
+    def save_checkpoint(
+        self,
+        state: dict[str, torch.Tensor] | None,
+        out_path: str | Path,
+        opt_state: dict[str, Any],
+        sched_state: dict[str, Any],
+        folded_out_region: str | None,
+        best_ap: float) -> None:
+        """Save model, optimizer, and scheduler state for resuming training.
+
+        Args:
+            state: Veto model state dictionary.
+            out_path: Directory for the checkpoint.
+            opt_state: Optimizer state dictionary.
+            sched_state: Scheduler state dictionary.
+            folded_out_region: Held-out region, if any.
+            best_ap: Best validation average precision so far.
+
+        Returns:
+            None.
+        """
         print('saving checkpoint...')
         norm_stats = self.dset.normalization_stats
         out = {'state': state,

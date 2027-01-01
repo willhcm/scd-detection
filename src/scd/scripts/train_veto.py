@@ -9,7 +9,12 @@ from scd.modelling.training import VetoTrainer
 REPO_ROOT = Path(__file__).resolve().parents[3]
 RESULTS_DIR = REPO_ROOT / "results"
 
-def parse_args():
+def parse_args() -> argparse.Namespace:
+    """Parse command-line options for veto-model training.
+
+    Returns:
+        Parsed command-line arguments.
+    """
     parser = argparse.ArgumentParser(
         description="Train the veto classifier on candidate tiles."
     )
@@ -24,7 +29,15 @@ def parse_args():
 
     return parser.parse_args()
 
-def validate_args(args):
+def validate_args(args: argparse.Namespace) -> None:
+    """Validate training paths and worker-count options.
+
+    Args:
+        args: Parsed command-line arguments.
+
+    Returns:
+        None.
+    """
     if args.workers < 0:
         raise ValueError("--workers must be non-negative.")
 

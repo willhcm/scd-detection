@@ -58,8 +58,7 @@ DEPLOYER_PARAMS = {
 # only used by the veto stage, pointless to sweep with --no_veto
 VETO_ONLY = {'veto_threshold'}
 
-def main(args):
-
+def main(args: argparse.Namespace):
     signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(1))
 
     valid = {f.name for f in fields(DeployConfig)}
@@ -123,7 +122,8 @@ def main(args):
             if missing:
                 raise ValueError(f"Area {index} is missing: {sorted(missing)}")
 
-            def area_path(value, field_name):
+            def area_path(value: str | Path, field_name: str) -> Path:
+                """Resolve an area input path using the supported search roots."""
                 path = Path(value)
                 if path.is_absolute():
                     candidates = [path]

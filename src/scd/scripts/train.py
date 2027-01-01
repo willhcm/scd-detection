@@ -9,28 +9,20 @@ from scd.modelling.training import Trainer
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
 def main(
-    root,
-    run,
-    folded_out_regions=None,
-    epochs=120,
-    batch_size=16,
-    pretrained_encoder=None,
-    LORO_CV=False,
-    random_split=False,
-    device="cuda" if torch.cuda.is_available() else "cpu", 
-    test_size=0.2,
-    workers=12,
-    staged=False,
-    image_size=800,
-    seed=42,):
-
-    """Train the Mask R-CNN detector, saving to results/training/<run>.
-
-    The split is LORO_CV (one fold per region in folded_out_regions), random_split, or by default a single
-    holdout of the first region in folded_out_regions. With random_split, that region is excluded entirely.
-
-    See the command-line help for the other options.
-    """
+    root: str | Path,
+    run: str | None,
+    folded_out_regions: list[str] | None = None,
+    epochs: int = 120,
+    batch_size: int = 16,
+    pretrained_encoder: str | Path | None = None,
+    LORO_CV: bool = False,
+    random_split: bool = False,
+    device: str = "cuda" if torch.cuda.is_available() else "cpu",
+    test_size: float = 0.2,
+    workers: int = 12,
+    staged: bool = False,
+    image_size: int = 800,
+    seed: int = 42):
 
     if run is None:
         raise ValueError("run is required.")
